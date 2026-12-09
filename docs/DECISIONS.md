@@ -59,3 +59,15 @@
 - **Decision:** Register `OpenAIProvider` and `AnthropicProvider` only when their respective API keys are non-empty, and enforce `max_tokens >= 16` in `chatCompletionRequestSchema`.
 - **Rationale:** Allows local development and CI to run cleanly without external API keys while enforcing OpenAI Responses API's `max_output_tokens >= 16` floor at the gateway validation boundary.
 - **Rejected Alternative:** Failing startup when provider keys are missing, or silently clamping `max_tokens < 16`.
+
+## 11. `mr_live_<prefix>.<secret>` API Keys with SHA-256 + `timingSafeEqual`
+
+- **Decision:** Generate 256-bit random secrets prefixed with a unique 12-hex-char `keyPrefix` (`mr_live_<prefix>.<secret>`), store only the SHA-256 hash of the secret in PostgreSQL, and compare hashes with `crypto.timingSafeEqual`.
+- **Rationale:** High-entropy machine-generated secrets do not need slow password-stretching KDFs on every gateway request; indexed `keyPrefix` lookup + constant-time SHA-256 comparison keeps auth latency sub-millisecond while preventing plaintext key storage or timing attacks.
+- **Rejected Alternative:** Storing plaintext keys or running bcrypt/Argon2 on every inference request.
+
+## 12. Fail-Closed Atomic Redis Lua Rate Limiting
+
+- **Decision:** Use a single Redis `EVAL` Lua script to check both tenant and API key fixed-window counters before incrementing either, and fail closed (`503 RATE_LIMIT_SERVICE_UNAVAILABLE`) if Redis is unreachable.
+- **Rationale:** Prevents race conditions under concurrent requests, avoids burning tenant quota on key-limited rejections, works across multiple API instances, and prevents silent rate-limit bypasses during Redis outages.
+- **Rejected Alternative:** Separate `GET`/`INCR` round-trips or falling back to local in-memory counters.

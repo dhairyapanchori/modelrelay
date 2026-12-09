@@ -116,3 +116,113 @@ export const modelsListResponseSchema = z.object({
   data: z.array(modelDescriptorSchema),
 });
 export type ModelsListResponse = z.infer<typeof modelsListResponseSchema>;
+
+// Phase 4: Tenant & API Key Management Contracts
+export const tenantStatusSchema = z.enum(['ACTIVE', 'SUSPENDED']);
+export type TenantStatus = z.infer<typeof tenantStatusSchema>;
+
+export const tenantSlugSchema = z
+  .string({ required_error: 'slug is required' })
+  .trim()
+  .min(3, 'slug must be at least 3 characters')
+  .max(64, 'slug must not exceed 64 characters')
+  .regex(/^[a-z0-9-]+$/, 'slug must contain only lowercase letters, numbers, and hyphens');
+
+export const createTenantRequestSchema = z.object({
+  name: z
+    .string({ required_error: 'name is required' })
+    .trim()
+    .min(1, 'name must not be empty')
+    .max(100, 'name must not exceed 100 characters'),
+  slug: tenantSlugSchema,
+  requestsPerMinute: z
+    .number()
+    .int('requestsPerMinute must be an integer')
+    .min(1, 'requestsPerMinute must be >= 1')
+    .max(1000000, 'requestsPerMinute must be <= 1000000')
+    .optional(),
+});
+export type CreateTenantRequest = z.infer<typeof createTenantRequestSchema>;
+
+export const updateTenantRequestSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, 'name must not be empty')
+      .max(100, 'name must not exceed 100 characters')
+      .optional(),
+    requestsPerMinute: z
+      .number()
+      .int('requestsPerMinute must be an integer')
+      .min(1, 'requestsPerMinute must be >= 1')
+      .max(1000000, 'requestsPerMinute must be <= 1000000')
+      .optional(),
+    status: tenantStatusSchema.optional(),
+  })
+  .refine(
+    (data) =>
+      data.name !== undefined || data.requestsPerMinute !== undefined || data.status !== undefined,
+    'At least one field (name, requestsPerMinute, or status) must be provided',
+  );
+export type UpdateTenantRequest = z.infer<typeof updateTenantRequestSchema>;
+
+export const tenantResponseSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  slug: z.string(),
+  status: tenantStatusSchema,
+  requestsPerMinute: z.number().int().positive(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type TenantResponse = z.infer<typeof tenantResponseSchema>;
+export const tenantsListResponseSchema = z.array(tenantResponseSchema);
+
+export const apiKeyStatusSchema = z.enum(['ACTIVE', 'REVOKED']);
+export type ApiKeyStatus = z.infer<typeof apiKeyStatusSchema>;
+
+export const createApiKeyRequestSchema = z.object({
+  name: z
+    .string({ required_error: 'name is required' })
+    .trim()
+    .min(1, 'name must not be empty')
+    .max(100, 'name must not exceed 100 characters'),
+  requestsPerMinute: z
+    .number()
+    .int('requestsPerMinute must be an integer')
+    .min(1, 'requestsPerMinute must be >= 1')
+    .max(100000, 'requestsPerMinute must be <= 100000')
+    .nullable()
+    .optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
+});
+export type CreateApiKeyRequest = z.infer<typeof createApiKeyRequestSchema>;
+
+export const apiKeyMetadataSchema = z.object({
+  id: z.string(),
+  tenantId: z.string(),
+  name: z.string(),
+  keyPrefix: z.string(),
+  status: apiKeyStatusSchema,
+  requestsPerMinute: z.number().int().positive().nullable(),
+  expiresAt: z.string().datetime().nullable(),
+  lastUsedAt: z.string().datetime().nullable(),
+  createdAt: z.string().datetime(),
+  revokedAt: z.string().datetime().nullable(),
+});
+export type ApiKeyMetadata = z.infer<typeof apiKeyMetadataSchema>;
+export const apiKeysListResponseSchema = z.array(apiKeyMetadataSchema);
+
+export const createApiKeyResponseSchema = z.object({
+  id: z.string(),
+  tenantId: z.string(),
+  name: z.string(),
+  apiKey: z.string(),
+  prefix: z.string(),
+  status: apiKeyStatusSchema,
+  requestsPerMinute: z.number().int().positive(),
+  expiresAt: z.string().datetime().nullable(),
+  createdAt: z.string().datetime(),
+});
+export type CreateApiKeyResponse = z.infer<typeof createApiKeyResponseSchema>;

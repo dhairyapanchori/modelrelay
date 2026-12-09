@@ -6,3 +6,43 @@ datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
 }
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum ApiKeyStatus {
+  ACTIVE
+  REVOKED
+}
+
+model Tenant {
+  id                String       @id @default(cuid())
+  name              String
+  slug              String       @unique
+  status            TenantStatus @default(ACTIVE)
+  requestsPerMinute Int          @default(600)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  apiKeys           ApiKey[]
+}
+
+model ApiKey {
+  id                String       @id @default(cuid())
+  name              String
+  keyPrefix         String       @unique
+  keyHash           String
+  status            ApiKeyStatus @default(ACTIVE)
+  requestsPerMinute Int?
+  expiresAt         DateTime?
+  lastUsedAt        DateTime?
+  createdAt         DateTime     @default(now())
+  revokedAt         DateTime?
+  tenantId          String
+  tenant            Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([keyPrefix])
+  @@index([tenantId, status])
+  @@index([status, expiresAt])
+}

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const PLACEHOLDER_ADMIN_SECRET = 'replace-with-a-secure-random-secret-min-32-chars';
+export const PLACEHOLDER_ADMIN_SECRET = 'replace-with-a-secure-random-secret-min-32-chars';
 
 const optionalNonEmptyString = z.preprocess((val) => {
   if (typeof val === 'string' && val.trim() === '') {
@@ -59,6 +59,10 @@ export const envSchema = z
     ANTHROPIC_MODEL: z.string().trim().min(1).default('claude-sonnet-5-5'),
     PROVIDER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
     PROVIDER_DEFAULT_MAX_TOKENS: z.coerce.number().int().min(16).max(16384).default(1024),
+
+    // Phase 4: Auth & Rate Limiting Defaults
+    DEFAULT_API_KEY_RPM: z.coerce.number().int().min(1).max(100000).default(60),
+    DEFAULT_TENANT_RPM: z.coerce.number().int().min(1).max(1000000).default(600),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {

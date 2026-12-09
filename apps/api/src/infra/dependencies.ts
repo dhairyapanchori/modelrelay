@@ -3,6 +3,8 @@ import type { DependencyCheck } from '@modelrelay/contracts';
 import { Redis } from 'ioredis';
 
 export interface ReadinessDependencies {
+  prisma: PrismaClient;
+  redis: Redis;
   checkPostgres: () => Promise<DependencyCheck>;
   checkRedis: () => Promise<DependencyCheck>;
   close: () => Promise<void>;
@@ -42,6 +44,8 @@ export function createReadinessDependencies(
   });
 
   return {
+    prisma,
+    redis,
     checkPostgres: () =>
       measureCheck(async () => {
         await prisma.$queryRaw`SELECT 1`;

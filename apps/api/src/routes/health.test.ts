@@ -2,14 +2,17 @@ import { parseEnv } from '@modelrelay/config';
 import { livenessResponseSchema, readinessResponseSchema } from '@modelrelay/contracts';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from '../app.js';
+import { FakeRateLimiter, InMemoryAuthRepository } from '../test-helpers/in-memory-auth.js';
 
 describe('Health endpoints', () => {
   const env = parseEnv({ NODE_ENV: 'test' });
 
-  it('GET /health/live returns 200 with valid liveness payload', async () => {
+  it('GET /health/live remains public and returns 200 with valid liveness payload', async () => {
     const app = await buildApp({
       env,
       enableLogging: false,
+      authRepository: new InMemoryAuthRepository(),
+      rateLimiter: new FakeRateLimiter(),
       dependencies: {
         checkPostgres: () => Promise.resolve({ status: 'up', latencyMs: 1.2 }),
         checkRedis: () => Promise.resolve({ status: 'up', latencyMs: 0.8 }),
@@ -29,10 +32,12 @@ describe('Health endpoints', () => {
     await app.close();
   });
 
-  it('GET /health/ready returns 200 when PostgreSQL and Redis are up', async () => {
+  it('GET /health/ready remains public and returns 200 when PostgreSQL and Redis are up', async () => {
     const app = await buildApp({
       env,
       enableLogging: false,
+      authRepository: new InMemoryAuthRepository(),
+      rateLimiter: new FakeRateLimiter(),
       dependencies: {
         checkPostgres: () => Promise.resolve({ status: 'up', latencyMs: 2.5 }),
         checkRedis: () => Promise.resolve({ status: 'up', latencyMs: 1.1 }),
@@ -57,6 +62,8 @@ describe('Health endpoints', () => {
     const app = await buildApp({
       env,
       enableLogging: false,
+      authRepository: new InMemoryAuthRepository(),
+      rateLimiter: new FakeRateLimiter(),
       dependencies: {
         checkPostgres: () => Promise.resolve({ status: 'up', latencyMs: 2.1 }),
         checkRedis: () =>
@@ -87,6 +94,8 @@ describe('Health endpoints', () => {
     const app = await buildApp({
       env,
       enableLogging: false,
+      authRepository: new InMemoryAuthRepository(),
+      rateLimiter: new FakeRateLimiter(),
       dependencies: {
         checkPostgres: () => Promise.resolve({ status: 'up', latencyMs: 1 }),
         checkRedis: () => Promise.resolve({ status: 'up', latencyMs: 1 }),

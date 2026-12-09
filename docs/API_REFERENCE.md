@@ -1,187 +1,145 @@
-# ModelRelay — API Reference (Phase 3)
+# ModelRelay — API Reference (Phase 4)
 
 > **Important Disclosures:**
 >
-> - **Local Development Only:** API key authentication, tenant isolation, rate limiting, failover, budgets, and circuit breakers are **not yet implemented** (scheduled for later phases). Do not expose this API directly to untrusted public networks.
-> - **Local Provider Keys:** Real OpenAI and Anthropic integrations are enabled when `OPENAI_API_KEY` and/or `ANTHROPIC_API_KEY` are configured in your local `.env` file. **Never commit real API keys.**
-> - **Mock Provider:** `modelrelay/mock` is always registered and returns deterministic placeholder responses with **simulated/estimated token counts** (not real provider measurements).
+> - **Implemented in Phase 4:** Tenant management, `mr_live_` API key authentication (`Authorization: Bearer` and `x-api-key`), `x-admin-secret` admin protection, and Redis atomic fixed-window request rate limiting.
+> - **Not Yet Implemented:** Token usage accounting/billing, cost budgets, token-based rate limits, streaming (`stream=true`), retries, circuit breakers, and provider failover (scheduled for Phases 5–8).
 
-## Request Tracking & Logging
+## Authentication & Security Model
 
-- Every HTTP response includes an `x-request-id` header (UUID).
-- Error responses include the same `requestId` in the JSON body.
-- Structured Pino logs redact `Authorization`, `x-api-key`, `x-admin-secret`, `cookie`, and `req.body.messages` so user prompts and credentials are not written to logs.
+### Client Gateway Endpoints (`/v1/chat/completions`, `/v1/models`)
+
+Both endpoints require a valid, active API key belonging to an `ACTIVE` tenant, supplied via either:
+
+- `Authorization: Bearer mr_live_<prefix>.<secret>`
+- `x-api-key: mr_live_<prefix>.<secret>`
+
+If both headers are supplied with conflicting values, the request is rejected with `401 INVALID_API_KEY`.
+
+### Admin Endpoints (`/v1/admin/*`)
+
+Admin endpoints require:
+
+- `x-admin-secret: <ADMIN_SECRET>`
+
+If `ADMIN_SECRET` is unset or still equal to the development placeholder (`replace-with-a-secure-random-secret-min-32-chars`), admin endpoints **fail closed** with `503 ADMIN_NOT_CONFIGURED`.
+
+Generate a local `ADMIN_SECRET` safely:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+### Public Health Endpoints
+
+- `GET /health/live` and `GET /health/ready` remain unauthenticated.
 
 ---
 
-## Model Aliases & Provider Registration
+## Admin Endpoints
 
-`createDefaultModelResolver(env)` registers providers based on environment configuration:
+### 1. Create Tenant
 
-| Alias                                                                 | Provider Adapter    | Upstream SDK / API                             | Registration Condition           |
-| --------------------------------------------------------------------- | ------------------- | ---------------------------------------------- | -------------------------------- |
-| `modelrelay/mock`                                                     | `MockProvider`      | Deterministic local mock                       | Always registered                |
-| `openai/<OPENAI_MODEL>` (default `openai/gpt-6.2-sol`)                | `OpenAIProvider`    | `openai` SDK (`client.responses.create`)       | `OPENAI_API_KEY` is non-empty    |
-| `anthropic/<ANTHROPIC_MODEL>` (default `anthropic/claude-sonnet-5-5`) | `AnthropicProvider` | `@anthropic-ai/sdk` (`client.messages.create`) | `ANTHROPIC_API_KEY` is non-empty |
+`POST /v1/admin/tenants`
+
+```bash
+curl -X POST http://localhost:3001/v1/admin/tenants \
+  -H "Content-Type: application/json" \
+  -H "x-admin-secret: $ADMIN_SECRET" \
+  -d '{ "name": "Acme Technologies", "slug": "acme-technologies", "requestsPerMinute": 600 }'
+```
+
+### 2. List Tenants
+
+`GET /v1/admin/tenants`
+
+### 3. Update / Suspend / Reactivate Tenant
+
+`PATCH /v1/admin/tenants/:tenantId`
+
+```bash
+curl -X PATCH http://localhost:3001/v1/admin/tenants/<tenantId> \
+  -H "Content-Type: application/json" \
+  -H "x-admin-secret: $ADMIN_SECRET" \
+  -d '{ "status": "SUSPENDED" }'
+```
+
+### 4. Generate API Key (One-Time Display)
+
+`POST /v1/admin/tenants/:tenantId/api-keys`
+
+The raw `apiKey` (`mr_live_<12-hex>.<64-hex>`) is returned **only once** at creation time. Only `keyPrefix` and a SHA-256 `keyHash` are persisted in PostgreSQL.
+
+```bash
+curl -X POST http://localhost:3001/v1/admin/tenants/<tenantId>/api-keys \
+  -H "Content-Type: application/json" \
+  -H "x-admin-secret: $ADMIN_SECRET" \
+  -d '{ "name": "Production Backend", "requestsPerMinute": 60 }'
+```
+
+### 5. List API Keys (Metadata Only)
+
+`GET /v1/admin/tenants/:tenantId/api-keys` — Never returns `keyHash` or the raw `apiKey`.
+
+### 6. Revoke API Key
+
+`DELETE /v1/admin/api-keys/:apiKeyId` — Soft-revokes the key (`status = REVOKED`); authentication fails immediately.
 
 ---
 
-## Endpoints
+## Gateway Endpoints
 
-### 1. Create Chat Completion
-
-`POST /v1/chat/completions`
-
-Executes a non-streaming chat completion through the ModelRelay gateway pipeline:
-`Fastify route -> Zod validation -> GatewayService -> ModelResolver -> ProviderRegistry -> ProviderAdapter -> Response normalization`.
-
-#### Request Body
-
-| Field         | Type      | Required | Constraints                                                                                                                                                |
-| ------------- | --------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`       | `string`  | Yes      | Non-empty, max 128 chars (e.g., `modelrelay/mock`, `openai/gpt-6.2-sol`, `anthropic/claude-sonnet-5-5`)                                                    |
-| `messages`    | `array`   | Yes      | 1 to 64 messages; each `{ role: "system" \| "user" \| "assistant", content: string (1..32768) }`                                                           |
-| `temperature` | `number`  | No       | `0` to `2`                                                                                                                                                 |
-| `max_tokens`  | `integer` | No       | `16` to `16384` (minimum `16` matches the OpenAI Responses API `max_output_tokens` constraint; defaults to `PROVIDER_DEFAULT_MAX_TOKENS=1024` in adapters) |
-| `stream`      | `boolean` | No       | Defaults to `false`. `stream: true` returns `400 UNSUPPORTED_FEATURE`.                                                                                     |
-
-#### Example Request — OpenAI
+### `POST /v1/chat/completions` & `GET /v1/models`
 
 ```bash
 curl -X POST http://localhost:3001/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "openai/gpt-6.2-sol",
-    "messages": [
-      { "role": "user", "content": "Explain how an API gateway works." }
-    ],
-    "temperature": 0.2,
-    "max_tokens": 256
-  }'
-```
-
-#### Example Request — Anthropic
-
-```bash
-curl -X POST http://localhost:3001/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "anthropic/claude-sonnet-5-5",
-    "messages": [
-      { "role": "user", "content": "Explain how an API gateway works." }
-    ],
-    "temperature": 0.2,
-    "max_tokens": 256
-  }'
-```
-
-#### Example Request — Mock Provider
-
-```bash
-curl -X POST http://localhost:3001/v1/chat/completions \
-  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer mr_live_<prefix>.<secret>" \
   -d '{
     "model": "modelrelay/mock",
-    "messages": [
-      { "role": "user", "content": "Explain what an API gateway is." }
-    ],
+    "messages": [{ "role": "user", "content": "Explain how an API gateway works." }],
     "temperature": 0.2,
-    "max_tokens": 256,
-    "stream": false
+    "max_tokens": 256
   }'
 ```
 
-#### Normalized Response (`200 OK`)
+---
 
-All providers return the exact same OpenAI-compatible response shape, with `model` set to the ModelRelay alias:
+## Distributed Rate Limiting (Redis)
 
-```json
-{
-  "id": "chatcmpl_a1b2c3d4e5f64789901234567890abcd",
-  "object": "chat.completion",
-  "created": 1796823000,
-  "model": "openai/gpt-6.2-sol",
-  "choices": [
-    {
-      "index": 0,
-      "message": {
-        "role": "assistant",
-        "content": "An API gateway acts as a single entry point..."
-      },
-      "finish_reason": "stop"
-    }
-  ],
-  "usage": {
-    "prompt_tokens": 14,
-    "completion_tokens": 42,
-    "total_tokens": 56
-  }
-}
-```
+Every authenticated gateway request atomically checks and increments two fixed 60-second request counters via a Redis Lua script:
 
-#### Token Usage Normalization
+- **Per-API-key limit:** `apiKey.requestsPerMinute ?? DEFAULT_API_KEY_RPM` (default `60` RPM)
+- **Per-tenant aggregate limit:** `tenant.requestsPerMinute` (default `DEFAULT_TENANT_RPM=600` RPM)
 
-- **OpenAI:** `usage.input_tokens -> prompt_tokens`, `usage.output_tokens -> completion_tokens`, `usage.total_tokens -> total_tokens`.
-- **Anthropic:** `usage.input_tokens -> prompt_tokens`, `usage.output_tokens -> completion_tokens`, `input_tokens + output_tokens -> total_tokens`.
-- **MockProvider:** Simulated character-length estimates (`estimated: true`).
+> **Note:** Counters track **request counts**, not token usage. If Redis is unavailable, protected gateway requests fail closed (`503 RATE_LIMIT_SERVICE_UNAVAILABLE`).
+
+Response headers:
+
+- `RateLimit-Limit`
+- `RateLimit-Remaining`
+- `RateLimit-Reset`
+- `Retry-After` (included on `429 RATE_LIMIT_EXCEEDED`)
 
 ---
 
-### 2. List Configured Models
+## Error Codes
 
-`GET /v1/models`
-
-Returns only the model aliases currently registered in `ModelResolver`. When no external provider API keys are configured, only `modelrelay/mock` is returned.
-
-```bash
-curl http://localhost:3001/v1/models
-```
-
----
-
-### 3. Health Endpoints
-
-- `GET /health/live` — Process liveness check (`200 OK`).
-- `GET /health/ready` — PostgreSQL & Redis readiness check (`200 OK` when both are up, `503 Service Unavailable` when degraded).
-
----
-
-## Error Format
-
-All errors are normalized into a consistent JSON envelope without leaking upstream payloads, API keys, or stack traces:
-
-```json
-{
-  "error": {
-    "code": "PROVIDER_RATE_LIMITED",
-    "message": "OpenAI rate limit exceeded",
-    "requestId": "9c3f8a1e-2b4d-4c8f-9a10-123456789abc"
-  }
-}
-```
-
-| HTTP Status | Code                        | Cause                                                                         |
-| ----------- | --------------------------- | ----------------------------------------------------------------------------- |
-| `400`       | `INVALID_REQUEST`           | Validation error (missing `model`, empty `messages`, `max_tokens < 16`, etc.) |
-| `400`       | `UNSUPPORTED_FEATURE`       | `stream: true` requested                                                      |
-| `400`       | `PROVIDER_REQUEST_REJECTED` | Upstream provider rejected request parameters                                 |
-| `404`       | `MODEL_NOT_FOUND`           | Model alias not registered (or provider API key not configured)               |
-| `404`       | `NOT_FOUND`                 | Unknown HTTP route                                                            |
-| `429`       | `PROVIDER_RATE_LIMITED`     | Upstream provider rate limit exceeded                                         |
-| `502`       | `PROVIDER_AUTH_ERROR`       | Upstream provider API key invalid or lacks permission                         |
-| `502`       | `PROVIDER_NOT_FOUND`        | Alias points to an unregistered provider                                      |
-| `502`       | `PROVIDER_ERROR`            | Normalized unexpected provider failure                                        |
-| `503`       | `PROVIDER_UNAVAILABLE`      | Upstream network error or 5xx outage                                          |
-| `504`       | `PROVIDER_TIMEOUT`          | Upstream request exceeded `PROVIDER_TIMEOUT_MS`                               |
-| `500`       | `INTERNAL_ERROR`            | Unexpected server error                                                       |
-
----
-
-## Local `.env` Configuration
-
-```bash
-cp .env.example .env
-# Optionally set OPENAI_API_KEY and/or ANTHROPIC_API_KEY in .env
-```
-
-Never commit `.env` or real API keys to version control.
+| HTTP Status | Code                             | Cause                                               |
+| ----------- | -------------------------------- | --------------------------------------------------- |
+| `400`       | `INVALID_REQUEST`                | Request validation failure                          |
+| `400`       | `UNSUPPORTED_FEATURE`            | `stream: true` requested                            |
+| `401`       | `UNAUTHORIZED`                   | Missing or malformed `Authorization` / `x-api-key`  |
+| `401`       | `INVALID_API_KEY`                | Unknown, mismatched, revoked, or expired API key    |
+| `401`       | `ADMIN_UNAUTHORIZED`             | Missing or invalid `x-admin-secret`                 |
+| `403`       | `TENANT_SUSPENDED`               | Authenticated key belongs to a `SUSPENDED` tenant   |
+| `404`       | `NOT_FOUND`                      | Unknown route or resource                           |
+| `404`       | `MODEL_NOT_FOUND`                | Unregistered model alias                            |
+| `409`       | `CONFLICT`                       | Duplicate tenant slug                               |
+| `429`       | `RATE_LIMIT_EXCEEDED`            | Per-key or per-tenant RPM limit exceeded            |
+| `429`       | `PROVIDER_RATE_LIMITED`          | Upstream provider rate limit exceeded               |
+| `502`       | `PROVIDER_AUTH_ERROR`            | Upstream provider key rejected                      |
+| `502`       | `PROVIDER_ERROR`                 | Normalized provider failure                         |
+| `503`       | `ADMIN_NOT_CONFIGURED`           | `ADMIN_SECRET` missing or still the dev placeholder |
+| `503`       | `RATE_LIMIT_SERVICE_UNAVAILABLE` | Redis unavailable (fail-closed)                     |
+| `504`       | `PROVIDER_TIMEOUT`               | Upstream provider timeout                           |

@@ -33,25 +33,25 @@ flowchart LR
 
 ## Planes of Responsibility
 
-### 1. Control Plane (Planned + Phase 1 Shell)
+### 1. Control Plane (Admin API + Phase 1 Web Shell)
 
-- **Web (`apps/web`):** React + TypeScript + Vite operator dashboard. In Phase 1–2, it renders the navigation shell, polls `/health/live` and `/health/ready`, and displays clearly marked placeholders for providers and usage metrics.
-- **API Control Routes (Phase 4+):** Will manage tenants, API keys, provider configurations, and routing policies.
+- **Web (`apps/web`):** React + TypeScript + Vite operator dashboard. Polls `/health/live` and `/health/ready`, and displays placeholders for future telemetry/billing views.
+- **Admin API (`/v1/admin/*`):** Protected by constant-time `x-admin-secret` authentication (failing closed if `ADMIN_SECRET` is unset or still the dev placeholder). Manages `Tenant` creation/suspension/limits and `ApiKey` issuance/revocation in PostgreSQL via Prisma.
 
-### 2. Data Plane (Phase 3 Provider Integrations)
+### 2. Data Plane (Phase 4 Authenticated & Rate-Limited Gateway)
 
-- `POST /v1/chat/completions` and `GET /v1/models` implement the standardized OpenAI-compatible gateway contract:
-  `Fastify route -> Zod validation -> GatewayService -> ModelResolver -> ProviderRegistry -> ProviderAdapter -> Response normalization`.
-- `OpenAIProvider` uses the official `openai` SDK (`client.responses.create`) and `AnthropicProvider` uses `@anthropic-ai/sdk` (`client.messages.create`), both configured with `maxRetries: 0` and `PROVIDER_TIMEOUT_MS` (default `30000`ms).
+- `POST /v1/chat/completions` and `GET /v1/models` enforce:
+  `API Key Auth (Bearer / x-api-key) -> Tenant ACTIVE Check -> Redis Atomic Lua Rate Limiter (Per-Key + Per-Tenant) -> Zod Validation -> GatewayService -> ModelResolver -> ProviderAdapter -> Response Normalization`.
+- `OpenAIProvider` uses `openai` (`client.responses.create`) and `AnthropicProvider` uses `@anthropic-ai/sdk` (`client.messages.create`), both with `maxRetries: 0` and `PROVIDER_TIMEOUT_MS` (default `30000`ms).
 - `MockProvider` remains registered at `modelrelay/mock` for zero-cost local testing.
 - Every request receives a unique `x-request-id` header, and `LOG_REDACT_PATHS` redacts sensitive headers and `req.body.messages`.
-- Streaming (`stream=true`), authentication, rate limiting, retries, failover, and circuit breakers are deferred to Phase 4+.
+- Streaming (`stream=true`), usage billing, budgets, retries, failover, and circuit breakers are deferred to Phases 5–8.
 - Kept isolated from `/health/*` routes so liveness and readiness probes remain fast and unauthenticated.
 
 ### 3. State Plane
 
-- **PostgreSQL (via Prisma):** Durable system of record for tenants, API keys (hashed), routing policies, and usage/audit records. In Phase 1, Prisma is initialized and verified via `SELECT 1` in `/health/ready`.
-- **Redis (`ioredis`):** Low-latency shared state for rate-limit counters, circuit breaker state, and short-lived caches. In Phase 1, verified via `PING` in `/health/ready`.
+- **PostgreSQL (via Prisma):** Durable system of record for `Tenant` and `ApiKey` (`keyPrefix` + SHA-256 `keyHash`, never plaintext keys).
+- **Redis (`ioredis`):** Atomic Lua-script fixed-window rate-limit counters (`modelrelay:ratelimit:v1:tenant:<id>:<window>` and `modelrelay:ratelimit:v1:key:<id>:<window>`). Fails closed (`503`) when Redis is unavailable.
 
 ### 4. Provider Abstraction Boundary (`packages/providers`)
 

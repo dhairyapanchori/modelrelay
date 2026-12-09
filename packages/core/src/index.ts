@@ -58,3 +58,60 @@ export class ProviderExecutionError extends AppError {
     super(code, message, statusCode);
   }
 }
+
+export class UnauthorizedError extends AppError {
+  constructor(message = 'Authentication credentials are required') {
+    super('UNAUTHORIZED', message, 401);
+  }
+}
+
+export class InvalidApiKeyError extends AppError {
+  constructor(message = 'Invalid or expired API key') {
+    super('INVALID_API_KEY', message, 401);
+  }
+}
+
+export class TenantSuspendedError extends AppError {
+  constructor(message = 'Tenant account is suspended') {
+    super('TENANT_SUSPENDED', message, 403);
+  }
+}
+
+export class AdminNotConfiguredError extends AppError {
+  constructor(message = 'Administrative authentication is not configured') {
+    super('ADMIN_NOT_CONFIGURED', message, 503);
+  }
+}
+
+export class AdminUnauthorizedError extends AppError {
+  constructor(message = 'Invalid administrative credentials') {
+    super('ADMIN_UNAUTHORIZED', message, 401);
+  }
+}
+
+export class RateLimitExceededError extends AppError {
+  public readonly headers: Record<string, string>;
+
+  constructor(message = 'Rate limit exceeded', headers: Record<string, string> = {}) {
+    super('RATE_LIMIT_EXCEEDED', message, 429);
+    this.headers = headers;
+  }
+}
+
+export class RateLimitServiceUnavailableError extends AppError {
+  constructor(message = 'Rate limiting service is temporarily unavailable') {
+    super('RATE_LIMIT_SERVICE_UNAVAILABLE', message, 503);
+  }
+}
+
+export class ConflictError extends AppError {
+  constructor(message: string) {
+    super('CONFLICT', message, 409);
+  }
+}
+
+export class ResourceNotFoundError extends AppError {
+  constructor(message: string) {
+    super('NOT_FOUND', message, 404);
+  }
+}

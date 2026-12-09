@@ -2,7 +2,7 @@
 
 **Multi-Provider LLM Gateway & Reliability Platform**
 
-> **Current Status:** Phase 3 — Real LLM Provider Integrations (OpenAI Responses API, Anthropic Messages API, and deterministic MockProvider; authentication, rate limiting, streaming, and failover arrive in later phases — local development only).
+> **Current Status:** Phase 4 — Authentication, Multi-Tenant API Keys, and Redis Distributed Rate Limiting (usage accounting/billing, budgets, streaming, retries, circuit breakers, and provider failover arrive in later phases).
 
 ## Repository Structure
 
@@ -32,6 +32,14 @@ docs/           Project brief, architecture, ADRs, and threat model
 
 ```bash
 cp .env.example .env
+# Generate a secure ADMIN_SECRET for local admin API access:
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+Apply database migrations when PostgreSQL is running:
+
+```bash
+pnpm --filter @modelrelay/api db:migrate:deploy
 ```
 
 ### 2. Developer Workflow (Local Apps + Containerized Postgres/Redis)

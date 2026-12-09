@@ -16,6 +16,8 @@ describe('parseEnv', () => {
     expect(env.ANTHROPIC_MODEL).toBe('claude-sonnet-5-5');
     expect(env.PROVIDER_TIMEOUT_MS).toBe(30000);
     expect(env.PROVIDER_DEFAULT_MAX_TOKENS).toBe(1024);
+    expect(env.DEFAULT_API_KEY_RPM).toBe(60);
+    expect(env.DEFAULT_TENANT_RPM).toBe(600);
   });
 
   it('treats empty or whitespace-only provider API keys as not configured', () => {
@@ -61,6 +63,12 @@ describe('parseEnv', () => {
       /Invalid environment configuration/,
     );
     expect(() => parseEnv({ PROVIDER_DEFAULT_MAX_TOKENS: '8' })).toThrow(
+      /Invalid environment configuration/,
+    );
+    expect(() => parseEnv({ DEFAULT_API_KEY_RPM: '0' })).toThrow(
+      /Invalid environment configuration/,
+    );
+    expect(() => parseEnv({ DEFAULT_TENANT_RPM: '-5' })).toThrow(
       /Invalid environment configuration/,
     );
     expect(() => parseEnv({ DATABASE_URL: 'mysql://localhost:3306/db' })).toThrow(
