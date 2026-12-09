@@ -2,7 +2,7 @@
 
 **Multi-Provider LLM Gateway & Reliability Platform**
 
-> **Current Status:** Phase 4 — Authentication, Multi-Tenant API Keys, and Redis Distributed Rate Limiting (usage accounting/billing, budgets, streaming, retries, circuit breakers, and provider failover arrive in later phases).
+> **Current Status:** Phase 5 — Usage Metering, Cost Accounting, and Transactional Team Budgets (streaming, retries, circuit breakers, and provider failover arrive in later phases).
 
 ## Repository Structure
 

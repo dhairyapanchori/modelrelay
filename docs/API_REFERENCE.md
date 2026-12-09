@@ -1,145 +1,86 @@
-# ModelRelay — API Reference (Phase 4)
+# ModelRelay — API Reference (Phase 5)
 
 > **Important Disclosures:**
 >
-> - **Implemented in Phase 4:** Tenant management, `mr_live_` API key authentication (`Authorization: Bearer` and `x-api-key`), `x-admin-secret` admin protection, and Redis atomic fixed-window request rate limiting.
-> - **Not Yet Implemented:** Token usage accounting/billing, cost budgets, token-based rate limits, streaming (`stream=true`), retries, circuit breakers, and provider failover (scheduled for Phases 5–8).
+> - **Implemented in Phase 5:** Usage metering (`UsageRecord`), configurable versioned `ModelPricing` catalog, exact `Prisma.Decimal` cost calculation, UTC daily/monthly team budgets, atomic pre-call budget reservation, idempotent settlement/release, and admin usage/budget/pricing endpoints.
+> - **Provider Pricing:** Administrators must configure pricing in `ModelPricing` via `POST /v1/admin/pricing`; ModelRelay never fabricates live provider prices.
+> - **Budget Variance Note:** Pre-call reservations use a conservative UTF-8 byte-length estimate (`TOKEN_ESTIMATOR_CHARS_PER_TOKEN=4`, `TOKEN_ESTIMATOR_MESSAGE_OVERHEAD=4`) plus `BUDGET_RESERVATION_BUFFER_BPS` (default `1500` bps = 15%). Because actual provider usage can differ from estimates, budgets do not guarantee zero overage; actual reported cost is always recorded faithfully on settlement.
+> - **Not Yet Implemented:** Streaming (`stream=true`), retries, circuit breakers, provider failover, and live observability dashboards (Phases 6–8).
 
-## Authentication & Security Model
+## Admin Pricing, Budget, and Usage Endpoints
 
-### Client Gateway Endpoints (`/v1/chat/completions`, `/v1/models`)
+All `/v1/admin/*` endpoints require `x-admin-secret: <ADMIN_SECRET>` (failing closed with `503 ADMIN_NOT_CONFIGURED` if unset or placeholder).
 
-Both endpoints require a valid, active API key belonging to an `ACTIVE` tenant, supplied via either:
+### 1. Model Pricing Catalog
 
-- `Authorization: Bearer mr_live_<prefix>.<secret>`
-- `x-api-key: mr_live_<prefix>.<secret>`
-
-If both headers are supplied with conflicting values, the request is rejected with `401 INVALID_API_KEY`.
-
-### Admin Endpoints (`/v1/admin/*`)
-
-Admin endpoints require:
-
-- `x-admin-secret: <ADMIN_SECRET>`
-
-If `ADMIN_SECRET` is unset or still equal to the development placeholder (`replace-with-a-secure-random-secret-min-32-chars`), admin endpoints **fail closed** with `503 ADMIN_NOT_CONFIGURED`.
-
-Generate a local `ADMIN_SECRET` safely:
+- `GET /v1/admin/pricing` — Lists all pricing versions (active and historical).
+- `POST /v1/admin/pricing` — Creates a new active pricing version (deactivating any previous active version for the same `(providerId, modelId)` in a transaction while preserving history).
 
 ```bash
-node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-```
-
-### Public Health Endpoints
-
-- `GET /health/live` and `GET /health/ready` remain unauthenticated.
-
----
-
-## Admin Endpoints
-
-### 1. Create Tenant
-
-`POST /v1/admin/tenants`
-
-```bash
-curl -X POST http://localhost:3001/v1/admin/tenants \
+curl -X POST http://localhost:3001/v1/admin/pricing \
   -H "Content-Type: application/json" \
   -H "x-admin-secret: $ADMIN_SECRET" \
-  -d '{ "name": "Acme Technologies", "slug": "acme-technologies", "requestsPerMinute": 600 }'
-```
-
-### 2. List Tenants
-
-`GET /v1/admin/tenants`
-
-### 3. Update / Suspend / Reactivate Tenant
-
-`PATCH /v1/admin/tenants/:tenantId`
-
-```bash
-curl -X PATCH http://localhost:3001/v1/admin/tenants/<tenantId> \
-  -H "Content-Type: application/json" \
-  -H "x-admin-secret: $ADMIN_SECRET" \
-  -d '{ "status": "SUSPENDED" }'
-```
-
-### 4. Generate API Key (One-Time Display)
-
-`POST /v1/admin/tenants/:tenantId/api-keys`
-
-The raw `apiKey` (`mr_live_<12-hex>.<64-hex>`) is returned **only once** at creation time. Only `keyPrefix` and a SHA-256 `keyHash` are persisted in PostgreSQL.
-
-```bash
-curl -X POST http://localhost:3001/v1/admin/tenants/<tenantId>/api-keys \
-  -H "Content-Type: application/json" \
-  -H "x-admin-secret: $ADMIN_SECRET" \
-  -d '{ "name": "Production Backend", "requestsPerMinute": 60 }'
-```
-
-### 5. List API Keys (Metadata Only)
-
-`GET /v1/admin/tenants/:tenantId/api-keys` — Never returns `keyHash` or the raw `apiKey`.
-
-### 6. Revoke API Key
-
-`DELETE /v1/admin/api-keys/:apiKeyId` — Soft-revokes the key (`status = REVOKED`); authentication fails immediately.
-
----
-
-## Gateway Endpoints
-
-### `POST /v1/chat/completions` & `GET /v1/models`
-
-```bash
-curl -X POST http://localhost:3001/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer mr_live_<prefix>.<secret>" \
   -d '{
-    "model": "modelrelay/mock",
-    "messages": [{ "role": "user", "content": "Explain how an API gateway works." }],
-    "temperature": 0.2,
-    "max_tokens": 256
+    "providerId": "openai",
+    "modelId": "gpt-6.2-sol",
+    "inputPricePerMillion": "2.00",
+    "outputPricePerMillion": "8.00",
+    "currency": "USD",
+    "version": "2026-12-v1"
   }'
 ```
 
+### 2. Tenant Budgets (Daily & Monthly UTC)
+
+- `GET /v1/admin/tenants/:tenantId/budgets` — Returns configured daily/monthly limits, spent, reserved, remaining, and usage percentage (all currency amounts formatted as 8-decimal strings).
+- `PATCH /v1/admin/tenants/:tenantId/budgets` — Sets or disables (`null`) `dailyBudgetUsd` and/or `monthlyBudgetUsd`.
+
+```bash
+curl -X PATCH http://localhost:3001/v1/admin/tenants/<tenantId>/budgets \
+  -H "Content-Type: application/json" \
+  -H "x-admin-secret: $ADMIN_SECRET" \
+  -d '{ "dailyBudgetUsd": "10.00", "monthlyBudgetUsd": "100.00" }'
+```
+
+### 3. Tenant Usage Queries & Summaries
+
+- `GET /v1/admin/tenants/:tenantId/usage?from=&to=&provider=&model=&status=&page=1&pageSize=20` — Paginated usage ledger (never returns prompts, completions, API keys, or hashes).
+- `GET /v1/admin/tenants/:tenantId/usage/summary?period=daily|monthly` — Aggregated request counts, reported vs. estimated tokens, known cost, unknown-cost request count, and provider/model breakdowns.
+
 ---
 
-## Distributed Rate Limiting (Redis)
+## Cost Calculation & Usage Sources
 
-Every authenticated gateway request atomically checks and increments two fixed 60-second request counters via a Redis Lua script:
+- **Formula:** `totalCost = ROUND_HALF_UP((inputTokens / 1,000,000 * inputPricePerMillion) + (outputTokens / 1,000,000 * outputPricePerMillion), 8)` using `Prisma.Decimal`.
+- **`REPORTED`:** Upstream provider reported actual token counts; cost is calculated and the reservation is `SETTLED`.
+- **`ESTIMATED`:** `MockProvider` simulated token counts; recorded as `ESTIMATED` without fabricating billable cost. Budgeted requests move to `RECONCILIATION_REQUIRED`.
+- **`UNKNOWN`:** Provider omitted usable token counts; token/cost fields remain `null`.
+- **Reservation Expiry:** Due reservations (`expiresAt <= now`, default TTL `1200`s) can be expired via `BudgetReservationService.expireDueReservations()`. Expiring releases held amounts, though it does not prove upstream provider cost was zero.
 
-- **Per-API-key limit:** `apiKey.requestsPerMinute ?? DEFAULT_API_KEY_RPM` (default `60` RPM)
-- **Per-tenant aggregate limit:** `tenant.requestsPerMinute` (default `DEFAULT_TENANT_RPM=600` RPM)
+---
 
-> **Note:** Counters track **request counts**, not token usage. If Redis is unavailable, protected gateway requests fail closed (`503 RATE_LIMIT_SERVICE_UNAVAILABLE`).
+## Gateway Endpoints (`POST /v1/chat/completions`, `GET /v1/models`)
 
-Response headers:
-
-- `RateLimit-Limit`
-- `RateLimit-Remaining`
-- `RateLimit-Reset`
-- `Retry-After` (included on `429 RATE_LIMIT_EXCEEDED`)
+- Client request/response formats remain backward-compatible; internal cost/reservation fields are not exposed in normal chat responses.
+- Protected by `Authorization: Bearer` or `x-api-key` + Redis rate limiting (`RateLimit-*` headers).
 
 ---
 
 ## Error Codes
 
-| HTTP Status | Code                             | Cause                                               |
-| ----------- | -------------------------------- | --------------------------------------------------- |
-| `400`       | `INVALID_REQUEST`                | Request validation failure                          |
-| `400`       | `UNSUPPORTED_FEATURE`            | `stream: true` requested                            |
-| `401`       | `UNAUTHORIZED`                   | Missing or malformed `Authorization` / `x-api-key`  |
-| `401`       | `INVALID_API_KEY`                | Unknown, mismatched, revoked, or expired API key    |
-| `401`       | `ADMIN_UNAUTHORIZED`             | Missing or invalid `x-admin-secret`                 |
-| `403`       | `TENANT_SUSPENDED`               | Authenticated key belongs to a `SUSPENDED` tenant   |
-| `404`       | `NOT_FOUND`                      | Unknown route or resource                           |
-| `404`       | `MODEL_NOT_FOUND`                | Unregistered model alias                            |
-| `409`       | `CONFLICT`                       | Duplicate tenant slug                               |
-| `429`       | `RATE_LIMIT_EXCEEDED`            | Per-key or per-tenant RPM limit exceeded            |
-| `429`       | `PROVIDER_RATE_LIMITED`          | Upstream provider rate limit exceeded               |
-| `502`       | `PROVIDER_AUTH_ERROR`            | Upstream provider key rejected                      |
-| `502`       | `PROVIDER_ERROR`                 | Normalized provider failure                         |
-| `503`       | `ADMIN_NOT_CONFIGURED`           | `ADMIN_SECRET` missing or still the dev placeholder |
-| `503`       | `RATE_LIMIT_SERVICE_UNAVAILABLE` | Redis unavailable (fail-closed)                     |
-| `504`       | `PROVIDER_TIMEOUT`               | Upstream provider timeout                           |
+| HTTP Status | Code                                                      | Cause                                                  |
+| ----------- | --------------------------------------------------------- | ------------------------------------------------------ |
+| `400`       | `INVALID_REQUEST`                                         | Validation failure                                     |
+| `400`       | `UNSUPPORTED_FEATURE`                                     | `stream: true` requested                               |
+| `401`       | `UNAUTHORIZED` / `INVALID_API_KEY`                        | Missing, invalid, revoked, or expired API key          |
+| `401`       | `ADMIN_UNAUTHORIZED`                                      | Missing or invalid `x-admin-secret`                    |
+| `402`       | `BUDGET_EXCEEDED`                                         | Daily or monthly tenant budget limit would be exceeded |
+| `403`       | `TENANT_SUSPENDED`                                        | Tenant account is suspended                            |
+| `404`       | `NOT_FOUND` / `MODEL_NOT_FOUND`                           | Unknown route, resource, or model alias                |
+| `409`       | `CONFLICT`                                                | Duplicate tenant slug or pricing version               |
+| `429`       | `RATE_LIMIT_EXCEEDED` / `PROVIDER_RATE_LIMITED`           | Rate limit exceeded                                    |
+| `502`       | `PROVIDER_AUTH_ERROR` / `PROVIDER_ERROR`                  | Upstream provider error                                |
+| `503`       | `MODEL_PRICING_NOT_CONFIGURED`                            | Budgeted request has no active `ModelPricing` row      |
+| `503`       | `BUDGET_RESERVATION_FAILED`                               | Atomic DB reservation failed (fail-closed)             |
+| `503`       | `ADMIN_NOT_CONFIGURED` / `RATE_LIMIT_SERVICE_UNAVAILABLE` | Admin secret or Redis unavailable                      |
+| `504`       | `PROVIDER_TIMEOUT`                                        | Upstream provider timeout                              |

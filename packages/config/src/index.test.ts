@@ -18,6 +18,10 @@ describe('parseEnv', () => {
     expect(env.PROVIDER_DEFAULT_MAX_TOKENS).toBe(1024);
     expect(env.DEFAULT_API_KEY_RPM).toBe(60);
     expect(env.DEFAULT_TENANT_RPM).toBe(600);
+    expect(env.TOKEN_ESTIMATOR_CHARS_PER_TOKEN).toBe(4);
+    expect(env.TOKEN_ESTIMATOR_MESSAGE_OVERHEAD).toBe(4);
+    expect(env.BUDGET_RESERVATION_BUFFER_BPS).toBe(1500);
+    expect(env.BUDGET_RESERVATION_TTL_SECONDS).toBe(1200);
   });
 
   it('treats empty or whitespace-only provider API keys as not configured', () => {

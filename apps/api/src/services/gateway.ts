@@ -20,7 +20,17 @@ import {
   ProviderAdapterError,
   ProviderNotRegisteredError,
   ProviderRegistry,
+  type ProviderId,
+  type ProviderTokenUsage,
+  type ResolvedModel,
 } from '@modelrelay/providers';
+
+export interface GatewayChatExecutionResult {
+  response: ChatCompletionResponse;
+  providerId: ProviderId;
+  targetModel: string;
+  usage: ProviderTokenUsage;
+}
 
 export function createDefaultModelResolver(env: EnvConfig): ModelResolver {
   const registry = new ProviderRegistry();
@@ -78,18 +88,15 @@ export function createDefaultModelResolver(env: EnvConfig): ModelResolver {
 export class GatewayService {
   constructor(private readonly resolver: ModelResolver) {}
 
-  public async createChatCompletion(
-    request: ChatCompletionRequest,
-  ): Promise<ChatCompletionResponse> {
+  public resolveForChat(request: ChatCompletionRequest): ResolvedModel {
     if (request.stream) {
       throw new UnsupportedFeatureError(
-        'Streaming responses (stream=true) are not supported in Phase 3; set stream=false or omit it.',
+        'Streaming responses (stream=true) are not supported in Phase 5; set stream=false or omit it.',
       );
     }
 
-    let resolved: ReturnType<ModelResolver['resolve']>;
     try {
-      resolved = this.resolver.resolve(request.model);
+      return this.resolver.resolve(request.model);
     } catch (error) {
       if (error instanceof ModelNotFoundError) {
         throw new UnknownModelError(error.modelAlias);
@@ -99,7 +106,12 @@ export class GatewayService {
       }
       throw error;
     }
+  }
 
+  public async executeResolvedChat(
+    resolved: ResolvedModel,
+    request: ChatCompletionRequest,
+  ): Promise<GatewayChatExecutionResult> {
     try {
       const providerResponse = await resolved.adapter.completeChat({
         model: resolved.targetModel,
@@ -108,7 +120,7 @@ export class GatewayService {
         ...(request.max_tokens !== undefined ? { maxTokens: request.max_tokens } : {}),
       });
 
-      return {
+      const response: ChatCompletionResponse = {
         id: `chatcmpl_${randomUUID().replace(/-/g, '')}`,
         object: 'chat.completion',
         created: Math.floor(Date.now() / 1000),
@@ -129,12 +141,27 @@ export class GatewayService {
           total_tokens: providerResponse.usage.totalTokens,
         },
       };
+
+      return {
+        response,
+        providerId: providerResponse.providerId,
+        targetModel: resolved.targetModel,
+        usage: providerResponse.usage,
+      };
     } catch (error) {
       if (error instanceof ProviderAdapterError) {
         throw new ProviderExecutionError(error.message, error.statusCode, error.code);
       }
       throw new ProviderExecutionError('Upstream provider execution failed');
     }
+  }
+
+  public async createChatCompletion(
+    request: ChatCompletionRequest,
+  ): Promise<ChatCompletionResponse> {
+    const resolved = this.resolveForChat(request);
+    const execution = await this.executeResolvedChat(resolved, request);
+    return execution.response;
   }
 
   public listModels(): ModelsListResponse {

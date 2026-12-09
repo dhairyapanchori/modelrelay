@@ -115,3 +115,31 @@ export class ResourceNotFoundError extends AppError {
     super('NOT_FOUND', message, 404);
   }
 }
+
+export class BudgetExceededError extends AppError {
+  constructor(message = 'Configured tenant spending budget would be exceeded') {
+    super('BUDGET_EXCEEDED', message, 402);
+  }
+}
+
+export class ModelPricingNotConfiguredError extends AppError {
+  constructor(providerId: string, modelId: string) {
+    super(
+      'MODEL_PRICING_NOT_CONFIGURED',
+      `No active pricing configured for ${providerId}/${modelId}`,
+      503,
+    );
+  }
+}
+
+export class BudgetReservationFailedError extends AppError {
+  constructor(message = 'Unable to reserve tenant budget') {
+    super('BUDGET_RESERVATION_FAILED', message, 503);
+  }
+}
+
+export class UsageAccountingUnavailableError extends AppError {
+  constructor(message = 'Usage accounting service is temporarily unavailable') {
+    super('USAGE_ACCOUNTING_UNAVAILABLE', message, 503);
+  }
+}

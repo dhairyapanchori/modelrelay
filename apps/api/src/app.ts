@@ -7,16 +7,31 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import type { ReadinessDependencies } from './infra/dependencies.js';
 import { createAdminAuthPreHandler } from './plugins/admin-auth.js';
 import { createGatewayAuthPreHandler } from './plugins/api-key-auth.js';
+import {
+  PrismaAccountingRepository,
+  type AccountingRepository,
+} from './repositories/accounting-repository.js';
 import { PrismaAuthRepository, type AuthRepository } from './repositories/auth-repository.js';
 import { adminApiKeyRoutes } from './routes/admin/api-keys.js';
+import { adminBudgetRoutes } from './routes/admin/budgets.js';
+import { adminPricingRoutes } from './routes/admin/pricing.js';
 import { adminTenantRoutes } from './routes/admin/tenants.js';
+import { adminUsageRoutes } from './routes/admin/usage.js';
 import { healthRoutes } from './routes/health.js';
 import { v1ChatRoutes } from './routes/v1/chat.js';
 import { v1ModelsRoutes } from './routes/v1/models.js';
 import { ApiKeyService } from './services/api-keys.js';
+import { BudgetReservationService } from './services/budget-reservations.js';
 import { createDefaultModelResolver, GatewayService } from './services/gateway.js';
+import {
+  PricingService,
+  PrismaPricingRepository,
+  type PricingRepository,
+} from './services/pricing.js';
 import { RedisRateLimiter, type RateLimiter } from './services/rate-limiter.js';
 import { TenantService } from './services/tenants.js';
+import { Utf8TokenEstimator } from './services/token-estimator.js';
+import { UsageAccountingService } from './services/usage-accounting.js';
 
 export interface BuildAppOptions {
   env: EnvConfig;
@@ -24,6 +39,8 @@ export interface BuildAppOptions {
     Partial<Pick<ReadinessDependencies, 'prisma' | 'redis'>>;
   gateway?: GatewayService;
   authRepository?: AuthRepository;
+  pricingRepository?: PricingRepository;
+  accountingRepository?: AccountingRepository;
   rateLimiter?: RateLimiter;
   enableLogging?: boolean;
 }
@@ -46,10 +63,41 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     throw new Error('BuildAppOptions requires dependencies.redis or rateLimiter');
   }
 
+  const pricingRepository =
+    options.pricingRepository ??
+    (dependencies.prisma ? new PrismaPricingRepository(dependencies.prisma) : undefined);
+
+  const accountingRepository =
+    options.accountingRepository ??
+    (dependencies.prisma ? new PrismaAccountingRepository(dependencies.prisma) : undefined);
+
   const tenantService = new TenantService(authRepository, env.DEFAULT_TENANT_RPM);
   const apiKeyService = new ApiKeyService(authRepository, env.DEFAULT_API_KEY_RPM);
   const gatewayAuth = createGatewayAuthPreHandler(apiKeyService, rateLimiter);
   const adminAuth = createAdminAuthPreHandler(env.ADMIN_SECRET);
+
+  let pricingService: PricingService | undefined;
+  let budgetService: BudgetReservationService | undefined;
+  let usageAccounting: UsageAccountingService | undefined;
+
+  if (pricingRepository && accountingRepository) {
+    pricingService = new PricingService(pricingRepository);
+    const tokenEstimator = new Utf8TokenEstimator({
+      charsPerToken: env.TOKEN_ESTIMATOR_CHARS_PER_TOKEN,
+      messageOverheadTokens: env.TOKEN_ESTIMATOR_MESSAGE_OVERHEAD,
+      defaultMaxTokens: env.PROVIDER_DEFAULT_MAX_TOKENS,
+    });
+    budgetService = new BudgetReservationService(
+      accountingRepository,
+      pricingService,
+      tokenEstimator,
+      {
+        bufferBps: env.BUDGET_RESERVATION_BUFFER_BPS,
+        ttlSeconds: env.BUDGET_RESERVATION_TTL_SECONDS,
+      },
+    );
+    usageAccounting = new UsageAccountingService(accountingRepository, budgetService);
+  }
 
   const app = Fastify({
     bodyLimit: env.BODY_LIMIT_BYTES,
@@ -126,7 +174,18 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   await app.register(healthRoutes, { dependencies });
   await app.register(adminTenantRoutes, { tenantService, adminAuth });
   await app.register(adminApiKeyRoutes, { apiKeyService, adminAuth });
-  await app.register(v1ChatRoutes, { gateway, gatewayAuth });
+
+  if (pricingService && budgetService && usageAccounting) {
+    await app.register(adminPricingRoutes, { pricingService, adminAuth });
+    await app.register(adminBudgetRoutes, { budgetService, adminAuth });
+    await app.register(adminUsageRoutes, { usageAccounting, adminAuth });
+  }
+
+  await app.register(v1ChatRoutes, {
+    gateway,
+    gatewayAuth,
+    ...(usageAccounting ? { usageAccounting } : {}),
+  });
   await app.register(v1ModelsRoutes, { gateway, gatewayAuth });
 
   return app;

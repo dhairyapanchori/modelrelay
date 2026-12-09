@@ -17,32 +17,158 @@ enum ApiKeyStatus {
   REVOKED
 }
 
+enum BudgetPeriodType {
+  DAILY
+  MONTHLY
+}
+
+enum ReservationStatus {
+  RESERVED
+  SETTLED
+  RELEASED
+  EXPIRED
+  RECONCILIATION_REQUIRED
+}
+
+enum UsageSource {
+  REPORTED
+  ESTIMATED
+  UNKNOWN
+}
+
+enum UsageStatus {
+  SUCCEEDED
+  FAILED
+}
+
 model Tenant {
-  id                String       @id @default(cuid())
+  id                String              @id @default(cuid())
   name              String
-  slug              String       @unique
-  status            TenantStatus @default(ACTIVE)
-  requestsPerMinute Int          @default(600)
-  createdAt         DateTime     @default(now())
-  updatedAt         DateTime     @updatedAt
+  slug              String              @unique
+  status            TenantStatus        @default(ACTIVE)
+  requestsPerMinute Int                 @default(600)
+  dailyBudgetUsd    Decimal?            @db.Decimal(20, 8)
+  monthlyBudgetUsd  Decimal?            @db.Decimal(20, 8)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
   apiKeys           ApiKey[]
+  budgetPeriods     BudgetPeriod[]
+  reservations      BudgetReservation[]
+  usageRecords      UsageRecord[]
 }
 
 model ApiKey {
-  id                String       @id @default(cuid())
+  id                String              @id @default(cuid())
   name              String
-  keyPrefix         String       @unique
+  keyPrefix         String              @unique
   keyHash           String
-  status            ApiKeyStatus @default(ACTIVE)
+  status            ApiKeyStatus        @default(ACTIVE)
   requestsPerMinute Int?
   expiresAt         DateTime?
   lastUsedAt        DateTime?
-  createdAt         DateTime     @default(now())
+  createdAt         DateTime            @default(now())
   revokedAt         DateTime?
   tenantId          String
-  tenant            Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant            Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  reservations      BudgetReservation[]
+  usageRecords      UsageRecord[]
 
   @@index([keyPrefix])
   @@index([tenantId, status])
   @@index([status, expiresAt])
+}
+
+model ModelPricing {
+  id                    String              @id @default(cuid())
+  providerId            String
+  modelId               String
+  inputPricePerMillion  Decimal             @db.Decimal(20, 8)
+  outputPricePerMillion Decimal             @db.Decimal(20, 8)
+  currency              String              @default("USD")
+  version               String
+  effectiveAt           DateTime
+  isActive              Boolean             @default(true)
+  createdAt             DateTime            @default(now())
+  reservations          BudgetReservation[]
+  usageRecords          UsageRecord[]
+
+  @@unique([providerId, modelId, version])
+  @@index([providerId, modelId, isActive])
+}
+
+model BudgetPeriod {
+  id                  String              @id @default(cuid())
+  tenantId            String
+  tenant              Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  periodType          BudgetPeriodType
+  periodStart         DateTime
+  periodEnd           DateTime
+  limitAmount         Decimal             @db.Decimal(20, 8)
+  spentAmount         Decimal             @default(0) @db.Decimal(20, 8)
+  reservedAmount      Decimal             @default(0) @db.Decimal(20, 8)
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  dailyReservations   BudgetReservation[] @relation("DailyPeriodReservations")
+  monthlyReservations BudgetReservation[] @relation("MonthlyPeriodReservations")
+
+  @@unique([tenantId, periodType, periodStart])
+  @@index([tenantId, periodType, periodStart])
+}
+
+model BudgetReservation {
+  id                    String            @id @default(cuid())
+  requestId             String            @unique
+  tenantId              String
+  tenant                Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  apiKeyId              String
+  apiKey                ApiKey            @relation(fields: [apiKeyId], references: [id], onDelete: Cascade)
+  dailyBudgetPeriodId   String?
+  dailyBudgetPeriod     BudgetPeriod?     @relation("DailyPeriodReservations", fields: [dailyBudgetPeriodId], references: [id], onDelete: SetNull)
+  monthlyBudgetPeriodId String?
+  monthlyBudgetPeriod   BudgetPeriod?     @relation("MonthlyPeriodReservations", fields: [monthlyBudgetPeriodId], references: [id], onDelete: SetNull)
+  pricingId             String?
+  pricing               ModelPricing?     @relation(fields: [pricingId], references: [id], onDelete: SetNull)
+  pricingVersion        String?
+  estimatedInputTokens  Int
+  maximumOutputTokens   Int
+  reservedAmount        Decimal           @db.Decimal(20, 8)
+  actualCost            Decimal?          @db.Decimal(20, 8)
+  status                ReservationStatus @default(RESERVED)
+  expiresAt             DateTime
+  settledAt             DateTime?
+  releasedAt            DateTime?
+  createdAt             DateTime          @default(now())
+
+  @@index([tenantId, status])
+  @@index([status, expiresAt])
+  @@index([requestId])
+}
+
+model UsageRecord {
+  id             String        @id @default(cuid())
+  requestId      String        @unique
+  tenantId       String
+  tenant         Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  apiKeyId       String
+  apiKey         ApiKey        @relation(fields: [apiKeyId], references: [id], onDelete: Cascade)
+  providerId     String
+  modelId        String
+  inputTokens    Int?
+  outputTokens   Int?
+  totalTokens    Int?
+  usageSource    UsageSource
+  costAmount     Decimal?      @db.Decimal(20, 8)
+  currency       String        @default("USD")
+  pricingId      String?
+  pricing        ModelPricing? @relation(fields: [pricingId], references: [id], onDelete: SetNull)
+  pricingVersion String?
+  latencyMs      Int
+  status         UsageStatus
+  errorCode      String?
+  createdAt      DateTime      @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([apiKeyId, createdAt])
+  @@index([providerId, modelId, createdAt])
+  @@index([status, createdAt])
 }

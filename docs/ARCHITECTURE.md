@@ -38,19 +38,16 @@ flowchart LR
 - **Web (`apps/web`):** React + TypeScript + Vite operator dashboard. Polls `/health/live` and `/health/ready`, and displays placeholders for future telemetry/billing views.
 - **Admin API (`/v1/admin/*`):** Protected by constant-time `x-admin-secret` authentication (failing closed if `ADMIN_SECRET` is unset or still the dev placeholder). Manages `Tenant` creation/suspension/limits and `ApiKey` issuance/revocation in PostgreSQL via Prisma.
 
-### 2. Data Plane (Phase 4 Authenticated & Rate-Limited Gateway)
+### 2. Data Plane (Phase 5 Metered & Budgeted Gateway)
 
-- `POST /v1/chat/completions` and `GET /v1/models` enforce:
-  `API Key Auth (Bearer / x-api-key) -> Tenant ACTIVE Check -> Redis Atomic Lua Rate Limiter (Per-Key + Per-Tenant) -> Zod Validation -> GatewayService -> ModelResolver -> ProviderAdapter -> Response Normalization`.
-- `OpenAIProvider` uses `openai` (`client.responses.create`) and `AnthropicProvider` uses `@anthropic-ai/sdk` (`client.messages.create`), both with `maxRetries: 0` and `PROVIDER_TIMEOUT_MS` (default `30000`ms).
-- `MockProvider` remains registered at `modelrelay/mock` for zero-cost local testing.
-- Every request receives a unique `x-request-id` header, and `LOG_REDACT_PATHS` redacts sensitive headers and `req.body.messages`.
-- Streaming (`stream=true`), usage billing, budgets, retries, failover, and circuit breakers are deferred to Phases 5–8.
-- Kept isolated from `/health/*` routes so liveness and readiness probes remain fast and unauthenticated.
+- `POST /v1/chat/completions` enforces:
+  `API Key Auth -> Tenant ACTIVE Check -> Redis Rate Limiter -> Zod Validation -> Model Resolution -> Pricing Lookup -> Atomic DB Budget Reservation (Daily + Monthly) -> ProviderAdapter -> Exact Decimal Cost Calculation -> Idempotent Settlement/Release + UsageRecord -> Response`.
+- Pre-call reservations fail closed (`503 MODEL_PRICING_NOT_CONFIGURED` or `402 BUDGET_EXCEEDED`) before invoking any upstream provider.
+- Streaming (`stream=true`), retries, circuit breakers, and provider failover are deferred to Phases 6–8.
 
 ### 3. State Plane
 
-- **PostgreSQL (via Prisma):** Durable system of record for `Tenant` and `ApiKey` (`keyPrefix` + SHA-256 `keyHash`, never plaintext keys).
+- **PostgreSQL (via Prisma):** Durable system of record for `Tenant` (including `dailyBudgetUsd` / `monthlyBudgetUsd`), `ApiKey`, `ModelPricing` (versioned, partial unique index for one active row per `(providerId, modelId)`), `BudgetPeriod` (UTC daily/monthly counters updated via conditional SQL), `BudgetReservation`, and `UsageRecord`.
 - **Redis (`ioredis`):** Atomic Lua-script fixed-window rate-limit counters (`modelrelay:ratelimit:v1:tenant:<id>:<window>` and `modelrelay:ratelimit:v1:key:<id>:<window>`). Fails closed (`503`) when Redis is unavailable.
 
 ### 4. Provider Abstraction Boundary (`packages/providers`)

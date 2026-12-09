@@ -63,6 +63,12 @@ export const envSchema = z
     // Phase 4: Auth & Rate Limiting Defaults
     DEFAULT_API_KEY_RPM: z.coerce.number().int().min(1).max(100000).default(60),
     DEFAULT_TENANT_RPM: z.coerce.number().int().min(1).max(1000000).default(600),
+
+    // Phase 5: Usage Accounting & Budget Reservation
+    TOKEN_ESTIMATOR_CHARS_PER_TOKEN: z.coerce.number().int().min(1).max(16).default(4),
+    TOKEN_ESTIMATOR_MESSAGE_OVERHEAD: z.coerce.number().int().min(0).max(100).default(4),
+    BUDGET_RESERVATION_BUFFER_BPS: z.coerce.number().int().min(0).max(10000).default(1500),
+    BUDGET_RESERVATION_TTL_SECONDS: z.coerce.number().int().min(30).max(86400).default(1200),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {

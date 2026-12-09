@@ -173,6 +173,8 @@ export const tenantResponseSchema = z.object({
   slug: z.string(),
   status: tenantStatusSchema,
   requestsPerMinute: z.number().int().positive(),
+  dailyBudgetUsd: z.string().nullable().optional(),
+  monthlyBudgetUsd: z.string().nullable().optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
@@ -226,3 +228,152 @@ export const createApiKeyResponseSchema = z.object({
   createdAt: z.string().datetime(),
 });
 export type CreateApiKeyResponse = z.infer<typeof createApiKeyResponseSchema>;
+
+// Phase 5: Model Pricing, Budgets, and Usage Accounting Contracts
+export const decimalStringSchema = z
+  .string({ required_error: 'Decimal string is required' })
+  .trim()
+  .regex(/^\d+(\.\d{1,8})?$/, 'Must be a non-negative decimal string with up to 8 decimal places');
+
+export const createPricingRequestSchema = z.object({
+  providerId: z.string().trim().min(1).max(64),
+  modelId: z.string().trim().min(1).max(128),
+  inputPricePerMillion: decimalStringSchema,
+  outputPricePerMillion: decimalStringSchema,
+  currency: z.literal('USD').default('USD'),
+  version: z.string().trim().min(1).max(64),
+  effectiveAt: z.string().datetime().optional(),
+});
+export type CreatePricingRequest = z.infer<typeof createPricingRequestSchema>;
+
+export const pricingResponseSchema = z.object({
+  id: z.string(),
+  providerId: z.string(),
+  modelId: z.string(),
+  inputPricePerMillion: z.string(),
+  outputPricePerMillion: z.string(),
+  currency: z.string(),
+  version: z.string(),
+  effectiveAt: z.string().datetime(),
+  isActive: z.boolean(),
+  createdAt: z.string().datetime(),
+});
+export type PricingResponse = z.infer<typeof pricingResponseSchema>;
+export const pricingListResponseSchema = z.array(pricingResponseSchema);
+
+export const updateTenantBudgetsRequestSchema = z
+  .object({
+    dailyBudgetUsd: decimalStringSchema.nullable().optional(),
+    monthlyBudgetUsd: decimalStringSchema.nullable().optional(),
+  })
+  .refine(
+    (data) => data.dailyBudgetUsd !== undefined || data.monthlyBudgetUsd !== undefined,
+    'At least one of dailyBudgetUsd or monthlyBudgetUsd must be provided',
+  );
+export type UpdateTenantBudgetsRequest = z.infer<typeof updateTenantBudgetsRequestSchema>;
+
+export const tenantBudgetSummarySchema = z.object({
+  tenantId: z.string(),
+  dailyBudgetUsd: z.string().nullable(),
+  dailyPeriodStart: z.string().datetime(),
+  dailyPeriodEnd: z.string().datetime(),
+  dailySpentUsd: z.string(),
+  dailyReservedUsd: z.string(),
+  dailyRemainingUsd: z.string().nullable(),
+  dailyUsagePercent: z.string().nullable(),
+  monthlyBudgetUsd: z.string().nullable(),
+  monthlyPeriodStart: z.string().datetime(),
+  monthlyPeriodEnd: z.string().datetime(),
+  monthlySpentUsd: z.string(),
+  monthlyReservedUsd: z.string(),
+  monthlyRemainingUsd: z.string().nullable(),
+  monthlyUsagePercent: z.string().nullable(),
+});
+export type TenantBudgetSummary = z.infer<typeof tenantBudgetSummarySchema>;
+
+export const usageSourceSchema = z.enum(['REPORTED', 'ESTIMATED', 'UNKNOWN']);
+export type UsageSource = z.infer<typeof usageSourceSchema>;
+
+export const usageStatusSchema = z.enum(['SUCCEEDED', 'FAILED']);
+export type UsageStatus = z.infer<typeof usageStatusSchema>;
+
+export const budgetPeriodTypeSchema = z.enum(['DAILY', 'MONTHLY']);
+export type BudgetPeriodType = z.infer<typeof budgetPeriodTypeSchema>;
+
+export const reservationStatusSchema = z.enum([
+  'RESERVED',
+  'SETTLED',
+  'RELEASED',
+  'EXPIRED',
+  'RECONCILIATION_REQUIRED',
+]);
+export type ReservationStatus = z.infer<typeof reservationStatusSchema>;
+
+export const usageQuerySchema = z.object({
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+  provider: z.string().trim().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+  status: usageStatusSchema.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+export type UsageQuery = z.infer<typeof usageQuerySchema>;
+
+export const usageRecordItemSchema = z.object({
+  requestId: z.string(),
+  providerId: z.string(),
+  modelId: z.string(),
+  inputTokens: z.number().int().nonnegative().nullable(),
+  outputTokens: z.number().int().nonnegative().nullable(),
+  totalTokens: z.number().int().nonnegative().nullable(),
+  usageSource: usageSourceSchema,
+  costAmount: z.string().nullable(),
+  currency: z.string(),
+  pricingVersion: z.string().nullable(),
+  latencyMs: z.number().int().nonnegative(),
+  status: usageStatusSchema,
+  errorCode: z.string().nullable(),
+  createdAt: z.string().datetime(),
+});
+export type UsageRecordItem = z.infer<typeof usageRecordItemSchema>;
+
+export const usageListResponseSchema = z.object({
+  data: z.array(usageRecordItemSchema),
+  pagination: z.object({
+    page: z.number().int().positive(),
+    pageSize: z.number().int().positive(),
+    total: z.number().int().nonnegative(),
+  }),
+});
+export type UsageListResponse = z.infer<typeof usageListResponseSchema>;
+
+export const usageSummaryQuerySchema = z.object({
+  period: z.enum(['daily', 'monthly']).default('daily'),
+});
+export type UsageSummaryQuery = z.infer<typeof usageSummaryQuerySchema>;
+
+export const usageSummaryBreakdownItemSchema = z.object({
+  key: z.string(),
+  requestCount: z.number().int().nonnegative(),
+  totalKnownCost: z.string(),
+});
+
+export const usageSummaryResponseSchema = z.object({
+  tenantId: z.string(),
+  period: z.enum(['daily', 'monthly']),
+  periodStart: z.string().datetime(),
+  periodEnd: z.string().datetime(),
+  requestCount: z.number().int().nonnegative(),
+  successfulRequestCount: z.number().int().nonnegative(),
+  failedRequestCount: z.number().int().nonnegative(),
+  totalReportedInputTokens: z.number().int().nonnegative(),
+  totalReportedOutputTokens: z.number().int().nonnegative(),
+  totalEstimatedInputTokens: z.number().int().nonnegative(),
+  totalEstimatedOutputTokens: z.number().int().nonnegative(),
+  totalKnownCost: z.string(),
+  unknownCostRequestCount: z.number().int().nonnegative(),
+  providerBreakdown: z.array(usageSummaryBreakdownItemSchema),
+  modelBreakdown: z.array(usageSummaryBreakdownItemSchema),
+});
+export type UsageSummaryResponse = z.infer<typeof usageSummaryResponseSchema>;

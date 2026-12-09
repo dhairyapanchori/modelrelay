@@ -71,3 +71,15 @@
 - **Decision:** Use a single Redis `EVAL` Lua script to check both tenant and API key fixed-window counters before incrementing either, and fail closed (`503 RATE_LIMIT_SERVICE_UNAVAILABLE`) if Redis is unreachable.
 - **Rationale:** Prevents race conditions under concurrent requests, avoids burning tenant quota on key-limited rejections, works across multiple API instances, and prevents silent rate-limit bypasses during Redis outages.
 - **Rejected Alternative:** Separate `GET`/`INCR` round-trips or falling back to local in-memory counters.
+
+## 13. `Prisma.Decimal` + Conditional SQL Budget Reservations
+
+- **Decision:** Store all currency amounts as PostgreSQL `DECIMAL(20, 8)`, compute costs with `Prisma.Decimal` (`ROUND_HALF_UP`), and enforce `spentAmount + reservedAmount + newReservation <= limitAmount` inside a single PostgreSQL transaction using conditional `UPDATE ... RETURNING` statements.
+- **Rationale:** Eliminates IEEE-754 floating-point drift and prevents concurrent requests from double-spending remaining budget. If monthly reservation fails after daily reservation succeeds, the transaction rolls back both atomically.
+- **Rejected Alternative:** JavaScript `number` arithmetic or non-atomic read-then-write updates in application memory.
+
+## 14. Immutable Versioned Pricing & `RECONCILIATION_REQUIRED` for Non-Reported Usage
+
+- **Decision:** Enforce at most one active `ModelPricing` row per `(providerId, modelId)` via a PostgreSQL partial unique index while preserving historical versions, and move budgeted requests with `ESTIMATED` or `UNKNOWN` usage to `RECONCILIATION_REQUIRED` rather than silently treating them as `$0`.
+- **Rationale:** Preserves auditability of historical `UsageRecord` costs and prevents simulated `MockProvider` or missing upstream usage from corrupting real billing ledgers.
+- **Rejected Alternative:** Overwriting pricing rows in place or zeroing out unknown usage costs.
