@@ -6,41 +6,44 @@ ModelRelay is structured as a `pnpm` monorepo separating deployable applications
 
 ```mermaid
 flowchart LR
-  Client[Client Applications] -->|Future Data Plane| API[Fastify API Gateway]
+  Client[Client Applications] -->|POST /v1/chat/completions, GET /v1/models| API[Fastify API Gateway]
   Operator[Platform Operator] -->|HTTP / JSON| Web[React + Vite Control Plane]
-  Web -->|REST / Health Probes| API
+  Web -->|Health Probes| API
 
   subgraph API_Internals[apps/api]
     Health[Health Routes: /health/live, /health/ready]
+    Gateway[v1 Gateway Routes -> Zod Validation -> GatewayService]
     Control[Control Plane - Planned]
-    Data[Data Plane - Planned]
   end
 
   API --> API_Internals
-  Data -->|Interface Boundary| Providers[packages/providers]
-  Providers -.->|Phase 2+| OpenAI[OpenAI]
-  Providers -.->|Phase 2+| Anthropic[Anthropic]
-  Providers -.->|Phase 2+| Gemini[Google Gemini]
+  Gateway -->|ModelResolver + ProviderRegistry| Providers[packages/providers]
+  Providers --> Mock[MockProvider - Phase 2]
+  Providers -.->|Phase 3+| OpenAI[OpenAI]
+  Providers -.->|Phase 3+| Anthropic[Anthropic]
 
   subgraph State_Plane[State Plane]
     PG[(PostgreSQL / Prisma)]
     Redis[(Redis)]
   end
 
-  API --> PG
-  API --> Redis
+  Health --> PG
+  Health --> Redis
 ```
 
 ## Planes of Responsibility
 
 ### 1. Control Plane (Planned + Phase 1 Shell)
 
-- **Web (`apps/web`):** React + TypeScript + Vite operator dashboard. In Phase 1, it renders the navigation shell, polls `/health/live` and `/health/ready`, and displays clearly marked placeholders for providers and usage metrics.
-- **API Control Routes (Phase 2+):** Will manage tenants, API keys, provider configurations, and routing policies.
+- **Web (`apps/web`):** React + TypeScript + Vite operator dashboard. In Phase 1–2, it renders the navigation shell, polls `/health/live` and `/health/ready`, and displays clearly marked placeholders for providers and usage metrics.
+- **API Control Routes (Phase 4+):** Will manage tenants, API keys, provider configurations, and routing policies.
 
-### 2. Data Plane (Planned — Phase 2+)
+### 2. Data Plane (Phase 2 Core Gateway)
 
-- Will handle inbound inference requests, tenant authentication, Redis-backed rate limiting, policy evaluation, bounded retries, circuit breaking, and streaming/non-streaming responses.
+- `POST /v1/chat/completions` and `GET /v1/models` implement the standardized OpenAI-compatible gateway contract:
+  `Fastify route -> Zod validation -> ModelResolver -> ProviderRegistry -> ProviderAdapter -> Response normalization`.
+- Every request receives a unique `x-request-id` header, and `LOG_REDACT_PATHS` redacts sensitive headers and `req.body.messages`.
+- Streaming (`stream=true`), real provider integrations, authentication, rate limiting, and circuit breakers are deferred to Phase 3+.
 - Kept isolated from `/health/*` routes so liveness and readiness probes remain fast and unauthenticated.
 
 ### 3. State Plane

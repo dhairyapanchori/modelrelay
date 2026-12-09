@@ -2,7 +2,7 @@
 
 **Multi-Provider LLM Gateway & Reliability Platform**
 
-> **Current Status:** Phase 1 — Scope, Architecture & Repository Foundation.
+> **Current Status:** Phase 2 — Core Gateway API & Provider Abstraction (Mock Provider only; real LLM integrations arrive in Phase 3; authentication not yet implemented — local development only).
 
 ## Repository Structure
 
@@ -76,5 +76,6 @@ docker compose up --build
 
 - [Project Brief](docs/PROJECT_BRIEF.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [API Reference](docs/API_REFERENCE.md)
 - [Technical Decisions](docs/DECISIONS.md)
 - [Threat Model](docs/THREAT_MODEL.md)

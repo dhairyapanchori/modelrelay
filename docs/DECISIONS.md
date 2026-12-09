@@ -35,3 +35,15 @@
 - **Decision:** Standardize on Vitest for unit and API integration tests.
 - **Rationale:** Native ESM and TypeScript support, fast execution, and unified test runner across backend, shared packages, and frontend.
 - **Rejected Alternative:** Jest (requires extra ESM/TS transform configuration).
+
+## 7. Acyclic Package Dependency Graph (`providers` & `contracts` -> `core` -> `api`)
+
+- **Decision:** Keep `@modelrelay/providers` free of dependencies on `@modelrelay/core`, defining provider-domain errors (`ModelNotFoundError`, `ProviderNotRegisteredError`, `ProviderAdapterError`) in `packages/providers` and mapping them in `apps/api`'s `GatewayService`.
+- **Rationale:** Prevents circular workspace dependencies since `@modelrelay/core` already references `@modelrelay/providers`, while keeping API error codes (`AppError` subclasses) consistent at the HTTP boundary.
+- **Rejected Alternative:** Merging `core` and `providers` into one package (blurs the vendor-neutral adapter boundary).
+
+## 8. Explicit Rejection of `stream=true` in Phase 2
+
+- **Decision:** Validate `stream` in `chatCompletionRequestSchema` and return `400 UNSUPPORTED_FEATURE` when `stream: true`.
+- **Rationale:** Streaming SSE responses and token-chunk normalization require dedicated framing and error-recovery semantics; silently ignoring `stream=true` would violate client expectations.
+- **Rejected Alternative:** Silently returning a non-streaming JSON response when `stream=true`.

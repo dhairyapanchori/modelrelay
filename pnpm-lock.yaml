@@ -224,6 +224,9 @@ importers:
       '@modelrelay/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@modelrelay/providers':
+        specifier: workspace:*
+        version: link:../../packages/providers
       '@prisma/client':
         specifier: 6.16.2
         version: 6.16.2(prisma@6.16.2(typescript@5.9.3))(typescript@5.9.3)

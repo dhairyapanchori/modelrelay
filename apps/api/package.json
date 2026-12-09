@@ -17,6 +17,7 @@
     "@modelrelay/config": "workspace:*",
     "@modelrelay/contracts": "workspace:*",
     "@modelrelay/core": "workspace:*",
+    "@modelrelay/providers": "workspace:*",
     "@prisma/client": "6.16.2",
     "fastify": "5.6.2",
     "ioredis": "5.8.2"
