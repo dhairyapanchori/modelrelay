@@ -8,6 +8,7 @@ import { TimeSeriesChart } from './components/TimeSeriesChart.js';
 import { LoginPage } from './pages/LoginPage.js';
 import {
   AdminApiError,
+  adminLogin,
   createApiKey,
   fetchOverview,
   fetchProviders,
@@ -21,12 +22,12 @@ describe('ModelRelay Admin Dashboard', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders authentication screen when unauthenticated with memory-only security notice', () => {
+  it('renders authentication screen when unauthenticated with session-cookie security notice', () => {
     const html = renderToStaticMarkup(<App apiBaseUrl="http://localhost:3001" />);
     expect(html).toContain('ModelRelay');
     expect(html).toContain('Authenticate Admin Session');
     expect(html).toContain('ADMIN_SECRET');
-    expect(html).toContain('strictly in browser memory');
+    expect(html).toContain('HttpOnly');
     expect(html).not.toContain('PLACEHOLDER');
   });
 
@@ -76,11 +77,31 @@ describe('ModelRelay Admin Dashboard', () => {
     expect(errHtml).toContain('Failed to load overview');
   });
 
-  it('sends x-admin-secret header and parses typed admin API responses and errors', async () => {
+  it('uses credentials: include, sends x-csrf-token only on mutations, and never sends x-admin-secret after login', async () => {
     const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
-      expect(headers.get('x-admin-secret')).toBe('secret-in-memory');
-      expect(url).not.toContain('secret-in-memory');
+      expect(init?.credentials).toBe('include');
+      expect(headers.get('x-admin-secret')).toBeNull();
+      expect(url).not.toContain('csrf-token-value');
+
+      if (url.includes('/v1/admin/auth/login')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              authenticated: true,
+              csrfToken: 'csrf-token-value',
+              expiresAt: '2026-12-09T19:00:00.000Z',
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+
+      if (init?.method === 'POST' || init?.method === 'DELETE' || init?.method === 'PATCH') {
+        expect(headers.get('x-csrf-token')).toBe('csrf-token-value');
+      } else {
+        expect(headers.get('x-csrf-token')).toBeNull();
+      }
 
       if (url.includes('/observability/overview')) {
         return Promise.resolve(
@@ -206,28 +227,31 @@ describe('ModelRelay Admin Dashboard', () => {
 
     vi.stubGlobal('fetch', fetchMock);
 
-    const overview = await fetchOverview('http://localhost:3001', 'secret-in-memory', '24h');
+    const session = await adminLogin('http://localhost:3001', 'bootstrap-secret');
+    expect(session.authenticated).toBe(true);
+
+    const overview = await fetchOverview('http://localhost:3001', 'csrf-token-value', '24h');
     expect(overview.knownTotalCostUsd).toBe('0.045');
 
-    const providers = await fetchProviders('http://localhost:3001', 'secret-in-memory', '24h');
+    const providers = await fetchProviders('http://localhost:3001', 'csrf-token-value', '24h');
     expect(providers.providers[0]?.circuitState).toBe('CLOSED');
 
-    const requests = await fetchRequests('http://localhost:3001', 'secret-in-memory', {
+    const requests = await fetchRequests('http://localhost:3001', 'csrf-token-value', {
       status: 'FAILED',
       fallbackUsed: true,
     });
     expect(requests.pagination.total).toBe(0);
 
-    const createdKey = await createApiKey('http://localhost:3001', 'secret-in-memory', 't1', {
+    const createdKey = await createApiKey('http://localhost:3001', 'csrf-token-value', 't1', {
       name: 'CI Key',
     });
     expect(createdKey.apiKey).toBe('mr_live_abc.secret');
 
-    const revokedKey = await revokeApiKey('http://localhost:3001', 'secret-in-memory', 'k1');
+    const revokedKey = await revokeApiKey('http://localhost:3001', 'csrf-token-value', 'k1');
     expect(revokedKey.status).toBe('REVOKED');
 
     await expect(
-      fetchTenantBudget('http://localhost:3001', 'secret-in-memory', 't1'),
+      fetchTenantBudget('http://localhost:3001', 'csrf-token-value', 't1'),
     ).rejects.toBeInstanceOf(AdminApiError);
   });
 });

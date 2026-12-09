@@ -1,4 +1,4 @@
-FROM node:24-alpine AS base
+FROM node:24-alpine AS builder
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable
@@ -17,21 +17,22 @@ RUN pnpm install --frozen-lockfile
 COPY packages packages
 COPY apps/api apps/api
 
-RUN pnpm --filter @modelrelay/api... build
+RUN pnpm --filter @modelrelay/api... build \
+  && pnpm --filter @modelrelay/api --prod deploy --legacy /prod/api \
+  && cp -R /app/apps/api/dist /prod/api/dist \
+  && cp -R /app/apps/api/prisma /prod/api/prisma \
+  && for d in /prod/api/node_modules/.pnpm/@prisma+client*/node_modules/.prisma; do cp -R /app/node_modules/.pnpm/@prisma+client*/node_modules/.prisma/* "$d/"; done
 
 FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
-COPY --from=base /app/package.json ./package.json
-COPY --from=base /app/pnpm-workspace.yaml ./pnpm-workspace.yaml
-COPY --from=base /app/node_modules ./node_modules
-COPY --from=base /app/packages ./packages
-COPY --from=base /app/apps/api ./apps/api
+COPY --chown=node:node --from=builder /prod/api /app
 
+USER node
 EXPOSE 3001
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.API_PORT || 3001) + '/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
-CMD ["node", "apps/api/dist/main.js"]
+CMD ["node", "dist/main.js"]

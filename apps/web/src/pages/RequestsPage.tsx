@@ -11,12 +11,12 @@ import { AdminApiError, fetchRequests, fetchTenants } from '../services/admin-ap
 
 export interface RequestsPageProps {
   apiBaseUrl: string;
-  adminSecret: string;
+  csrfToken: string | null;
   range: ObservabilityRange;
   onRangeChange: (next: ObservabilityRange) => void;
 }
 
-export function RequestsPage({ apiBaseUrl, adminSecret, range, onRangeChange }: RequestsPageProps) {
+export function RequestsPage({ apiBaseUrl, csrfToken, range, onRangeChange }: RequestsPageProps) {
   const [tenants, setTenants] = useState<TenantResponse[]>([]);
   const [tenantId, setTenantId] = useState('');
   const [provider, setProvider] = useState('');
@@ -29,20 +29,20 @@ export function RequestsPage({ apiBaseUrl, adminSecret, range, onRangeChange }: 
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    void fetchTenants(apiBaseUrl, adminSecret)
+    void fetchTenants(apiBaseUrl, csrfToken)
       .then((res) => {
         setTenants(res);
       })
       .catch(() => {
         // Non-fatal for filter dropdown
       });
-  }, [apiBaseUrl, adminSecret]);
+  }, [apiBaseUrl, csrfToken]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchRequests(apiBaseUrl, adminSecret, {
+      const res = await fetchRequests(apiBaseUrl, csrfToken, {
         range,
         ...(tenantId ? { tenantId } : {}),
         ...(provider ? { provider } : {}),
@@ -57,7 +57,7 @@ export function RequestsPage({ apiBaseUrl, adminSecret, range, onRangeChange }: 
     } finally {
       setLoading(false);
     }
-  }, [apiBaseUrl, adminSecret, range, tenantId, provider, status, fallbackOnly, page]);
+  }, [apiBaseUrl, csrfToken, range, tenantId, provider, status, fallbackOnly, page]);
 
   useEffect(() => {
     void loadData();

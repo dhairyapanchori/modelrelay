@@ -176,3 +176,19 @@ model UsageRecord {
   @@index([providerId, modelId, createdAt])
   @@index([status, createdAt])
 }
+
+model AdminAuditLog {
+  id           String   @id @default(cuid())
+  action       String
+  actor        String
+  resourceType String?
+  resourceId   String?
+  requestId    String?
+  traceId      String?
+  outcome      String
+  metadata     Json?
+  createdAt    DateTime @default(now())
+
+  @@index([action, createdAt])
+  @@index([createdAt])
+}

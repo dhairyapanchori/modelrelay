@@ -10,10 +10,10 @@ import {
 
 export interface UsagePageProps {
   apiBaseUrl: string;
-  adminSecret: string;
+  csrfToken: string | null;
 }
 
-export function UsagePage({ apiBaseUrl, adminSecret }: UsagePageProps) {
+export function UsagePage({ apiBaseUrl, csrfToken }: UsagePageProps) {
   const [tenants, setTenants] = useState<TenantResponse[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState('');
   const [budget, setBudget] = useState<TenantBudgetSummary | null>(null);
@@ -28,7 +28,7 @@ export function UsagePage({ apiBaseUrl, adminSecret }: UsagePageProps) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchTenants(apiBaseUrl, adminSecret);
+      const res = await fetchTenants(apiBaseUrl, csrfToken);
       setTenants(res);
       if (res.length > 0 && !selectedTenantId) {
         setSelectedTenantId(res[0]?.id ?? '');
@@ -38,20 +38,20 @@ export function UsagePage({ apiBaseUrl, adminSecret }: UsagePageProps) {
     } finally {
       setLoading(false);
     }
-  }, [apiBaseUrl, adminSecret, selectedTenantId]);
+  }, [apiBaseUrl, csrfToken, selectedTenantId]);
 
   const loadBudget = useCallback(async () => {
     if (!selectedTenantId) return;
     setError(null);
     try {
-      const summary = await fetchTenantBudget(apiBaseUrl, adminSecret, selectedTenantId);
+      const summary = await fetchTenantBudget(apiBaseUrl, csrfToken, selectedTenantId);
       setBudget(summary);
       setDailyInput(summary.dailyBudgetUsd ?? '');
       setMonthlyInput(summary.monthlyBudgetUsd ?? '');
     } catch (err) {
       setError(err instanceof AdminApiError ? err.message : 'Failed to load tenant budget');
     }
-  }, [apiBaseUrl, adminSecret, selectedTenantId]);
+  }, [apiBaseUrl, csrfToken, selectedTenantId]);
 
   useEffect(() => {
     void loadTenants();
@@ -68,7 +68,7 @@ export function UsagePage({ apiBaseUrl, adminSecret }: UsagePageProps) {
     setError(null);
     setNotice(null);
     try {
-      const updated = await updateTenantBudget(apiBaseUrl, adminSecret, selectedTenantId, {
+      const updated = await updateTenantBudget(apiBaseUrl, csrfToken, selectedTenantId, {
         dailyBudgetUsd: dailyInput.trim() === '' ? null : dailyInput.trim(),
         monthlyBudgetUsd: monthlyInput.trim() === '' ? null : monthlyInput.trim(),
       });

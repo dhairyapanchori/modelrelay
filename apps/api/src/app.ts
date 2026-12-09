@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
 import type { EnvConfig } from '@modelrelay/config';
 import type { ApiErrorResponse } from '@modelrelay/contracts';
 import { AppError, LOG_REDACT_PATHS, RateLimitExceededError } from '@modelrelay/core';
@@ -14,6 +16,8 @@ import {
 } from './repositories/accounting-repository.js';
 import { PrismaAuthRepository, type AuthRepository } from './repositories/auth-repository.js';
 import { adminApiKeyRoutes } from './routes/admin/api-keys.js';
+import { adminAuditRoutes } from './routes/admin/audit-logs.js';
+import { adminAuthRoutes } from './routes/admin/auth.js';
 import { adminBudgetRoutes } from './routes/admin/budgets.js';
 import { adminObservabilityRoutes } from './routes/admin/observability.js';
 import { adminPricingRoutes } from './routes/admin/pricing.js';
@@ -22,6 +26,18 @@ import { adminUsageRoutes } from './routes/admin/usage.js';
 import { healthRoutes } from './routes/health.js';
 import { v1ChatRoutes } from './routes/v1/chat.js';
 import { v1ModelsRoutes } from './routes/v1/models.js';
+import {
+  AdminAuditService,
+  InMemoryAdminAuditRepository,
+  PrismaAdminAuditRepository,
+  type AdminAuditRepository,
+} from './services/admin-audit.js';
+import {
+  AdminSessionService,
+  InMemoryAdminSessionStore,
+  RedisAdminSessionStore,
+  type AdminSessionStore,
+} from './services/admin-sessions.js';
 import { ApiKeyService } from './services/api-keys.js';
 import { BudgetReservationService } from './services/budget-reservations.js';
 import {
@@ -58,6 +74,8 @@ export interface BuildAppOptions {
   pricingRepository?: PricingRepository;
   accountingRepository?: AccountingRepository;
   observabilityRepository?: ObservabilityRepository;
+  adminAuditRepository?: AdminAuditRepository;
+  adminSessionStore?: AdminSessionStore;
   rateLimiter?: RateLimiter;
   circuitBreakerStore?: CircuitBreakerStore;
   concurrencyLimiter?: ProviderConcurrencyLimiter;
@@ -135,10 +153,39 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     options.observabilityRepository ??
     (dependencies.prisma ? new PrismaObservabilityRepository(dependencies.prisma) : undefined);
 
+  const allowedOrigins =
+    env.CORS_ORIGIN === '*' ? [] : env.CORS_ORIGIN.split(',').map((o) => o.trim());
+
+  const adminSessionStore =
+    options.adminSessionStore ??
+    (dependencies.redis
+      ? new RedisAdminSessionStore(dependencies.redis)
+      : new InMemoryAdminSessionStore());
+
+  const adminSessionService = new AdminSessionService(
+    adminSessionStore,
+    env.ADMIN_SECRET,
+    env.ADMIN_SESSION_TTL_SECONDS,
+    env.ADMIN_LOGIN_RPM,
+  );
+
+  const adminAuditRepository =
+    options.adminAuditRepository ??
+    (dependencies.prisma
+      ? new PrismaAdminAuditRepository(dependencies.prisma)
+      : new InMemoryAdminAuditRepository());
+
+  const adminAuditService = new AdminAuditService(adminAuditRepository);
+
   const tenantService = new TenantService(authRepository, env.DEFAULT_TENANT_RPM);
   const apiKeyService = new ApiKeyService(authRepository, env.DEFAULT_API_KEY_RPM);
   const gatewayAuth = createGatewayAuthPreHandler(apiKeyService, rateLimiter, telemetry);
-  const adminAuth = createAdminAuthPreHandler(env.ADMIN_SECRET);
+  const adminAuth = createAdminAuthPreHandler({
+    adminSecret: env.ADMIN_SECRET,
+    adminSecretHeaderEnabled: env.ADMIN_SECRET_HEADER_ENABLED,
+    sessionService: adminSessionService,
+    allowedOrigins,
+  });
 
   let pricingService: PricingService | undefined;
   let budgetService: BudgetReservationService | undefined;
@@ -165,6 +212,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   const app = Fastify({
     bodyLimit: env.BODY_LIMIT_BYTES,
+    trustProxy: env.TRUST_PROXY,
     genReqId: () => randomUUID(),
     logger: enableLogging
       ? {
@@ -200,6 +248,34 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         'Request trace correlation',
       );
     }
+
+    if (
+      routeTemplate.startsWith('/v1/admin/') &&
+      !routeTemplate.startsWith('/v1/admin/auth/') &&
+      (request.method === 'POST' ||
+        request.method === 'PATCH' ||
+        request.method === 'PUT' ||
+        request.method === 'DELETE')
+    ) {
+      const params = request.params as Record<string, string | undefined>;
+      const resourceId = params.tenantId ?? params.apiKeyId ?? null;
+      void adminAuditService.log({
+        action: `${request.method} ${routeTemplate}`,
+        actor: request.adminActor ?? 'unauthenticated',
+        resourceType: routeTemplate.includes('api-keys')
+          ? 'api_key'
+          : routeTemplate.includes('tenants')
+            ? 'tenant'
+            : routeTemplate.includes('pricing')
+              ? 'pricing'
+              : null,
+        resourceId,
+        requestId: request.id,
+        traceId: traceCtx?.traceId ?? null,
+        outcome: reply.statusCode < 400 ? 'SUCCEEDED' : 'FAILED',
+        metadata: { statusCode: reply.statusCode },
+      });
+    }
     done();
   });
 
@@ -207,9 +283,29 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     await concurrencyLimiter.shutdown(env.PROVIDER_SHUTDOWN_GRACE_MS);
   });
 
+  await app.register(cookie);
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+      },
+    },
+    hsts: env.NODE_ENV === 'production' ? { maxAge: 31536000, includeSubDomains: true } : false,
+    referrerPolicy: { policy: 'no-referrer' },
+  });
+
   await app.register(cors, {
-    origin: env.CORS_ORIGIN === '*' ? true : env.CORS_ORIGIN.split(',').map((o) => o.trim()),
+    origin: env.CORS_ORIGIN === '*' ? true : allowedOrigins,
+    credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+      'content-type',
+      'authorization',
+      'x-api-key',
+      'x-admin-secret',
+      'x-csrf-token',
+    ],
   });
 
   app.setNotFoundHandler((request, reply) => {
@@ -261,6 +357,14 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   await app.register(healthRoutes, { dependencies });
+  await app.register(adminAuthRoutes, {
+    sessionService: adminSessionService,
+    auditService: adminAuditService,
+    isProduction: env.NODE_ENV === 'production',
+    sessionTtlSeconds: env.ADMIN_SESSION_TTL_SECONDS,
+    allowedOrigins,
+  });
+  await app.register(adminAuditRoutes, { auditService: adminAuditService, adminAuth });
   await app.register(adminTenantRoutes, { tenantService, adminAuth });
   await app.register(adminApiKeyRoutes, { apiKeyService, adminAuth });
 

@@ -1,0 +1,108 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-modelrelay}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-e2e_test_postgres_password}
+      POSTGRES_DB: ${POSTGRES_DB:-modelrelay_e2e}
+    ports:
+      - '127.0.0.1:15432:5432'
+    volumes:
+      - e2e_postgres_data:/var/lib/postgresql/data
+    networks:
+      - e2e-net
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -U ${POSTGRES_USER:-modelrelay} -d ${POSTGRES_DB:-modelrelay_e2e}',
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - '127.0.0.1:16379:6379'
+    volumes:
+      - e2e_redis_data:/data
+    networks:
+      - e2e-net
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+    environment:
+      NODE_ENV: production
+      API_PORT: 3001
+      API_HOST: 0.0.0.0
+      TRUST_PROXY: 'true'
+      CORS_ORIGIN: http://127.0.0.1:18080
+      DATABASE_URL: postgresql://${POSTGRES_USER:-modelrelay}:${POSTGRES_PASSWORD:-e2e_test_postgres_password}@postgres:5432/${POSTGRES_DB:-modelrelay_e2e}?schema=public
+      REDIS_URL: redis://redis:6379
+      ADMIN_SECRET: ${E2E_ADMIN_SECRET:-e2e-isolated-test-admin-secret-at-least-32-chars}
+      ADMIN_SECRET_HEADER_ENABLED: 'false'
+      ADMIN_SESSION_TTL_SECONDS: '1800'
+      ADMIN_LOGIN_RPM: '20'
+      OTEL_TRACES_ENABLED: 'true'
+      OTEL_METRICS_ENABLED: 'true'
+      OTEL_METRICS_HOST: 127.0.0.1
+      OTEL_METRICS_PORT: '9464'
+    ports:
+      - '127.0.0.1:13001:3001'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - e2e-net
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3001/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/web.Dockerfile
+      args:
+        VITE_API_BASE_URL: http://127.0.0.1:13001
+    ports:
+      - '127.0.0.1:18080:8080'
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - e2e-net
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  e2e_postgres_data:
+  e2e_redis_data:
+
+networks:
+  e2e-net:
+    driver: bridge

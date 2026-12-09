@@ -13,12 +13,12 @@ import { AdminApiError, fetchOverview, fetchTimeseries } from '../services/admin
 
 export interface OverviewPageProps {
   apiBaseUrl: string;
-  adminSecret: string;
+  csrfToken: string | null;
   range: ObservabilityRange;
   onRangeChange: (next: ObservabilityRange) => void;
 }
 
-export function OverviewPage({ apiBaseUrl, adminSecret, range, onRangeChange }: OverviewPageProps) {
+export function OverviewPage({ apiBaseUrl, csrfToken, range, onRangeChange }: OverviewPageProps) {
   const [overview, setOverview] = useState<ObservabilityOverview | null>(null);
   const [timeseries, setTimeseries] = useState<ObservabilityTimeseriesResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -29,8 +29,8 @@ export function OverviewPage({ apiBaseUrl, adminSecret, range, onRangeChange }: 
     setError(null);
     try {
       const [ov, ts] = await Promise.all([
-        fetchOverview(apiBaseUrl, adminSecret, range),
-        fetchTimeseries(apiBaseUrl, adminSecret, range),
+        fetchOverview(apiBaseUrl, csrfToken, range),
+        fetchTimeseries(apiBaseUrl, csrfToken, range),
       ]);
       setOverview(ov);
       setTimeseries(ts);
@@ -41,7 +41,7 @@ export function OverviewPage({ apiBaseUrl, adminSecret, range, onRangeChange }: 
     } finally {
       setLoading(false);
     }
-  }, [apiBaseUrl, adminSecret, range]);
+  }, [apiBaseUrl, csrfToken, range]);
 
   useEffect(() => {
     void loadData();

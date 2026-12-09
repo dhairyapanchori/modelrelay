@@ -542,3 +542,48 @@ export const observabilityRequestsResponseSchema = z.object({
   }),
 });
 export type ObservabilityRequestsResponse = z.infer<typeof observabilityRequestsResponseSchema>;
+
+// Phase 8: Admin Session Auth & Audit Trail Contracts
+export const adminLoginRequestSchema = z.object({
+  secret: z.string({ required_error: 'secret is required' }).min(1, 'secret is required').max(512),
+});
+export type AdminLoginRequest = z.infer<typeof adminLoginRequestSchema>;
+
+export const adminSessionResponseSchema = z.object({
+  authenticated: z.boolean(),
+  csrfToken: z.string().nullable(),
+  expiresAt: z.string().datetime().nullable(),
+});
+export type AdminSessionResponse = z.infer<typeof adminSessionResponseSchema>;
+
+export const adminAuditLogItemSchema = z.object({
+  id: z.string(),
+  action: z.string(),
+  actor: z.string(),
+  resourceType: z.string().nullable(),
+  resourceId: z.string().nullable(),
+  requestId: z.string().nullable(),
+  traceId: z.string().nullable(),
+  outcome: z.enum(['SUCCEEDED', 'FAILED']),
+  metadata: z.record(z.string(), z.unknown()).nullable(),
+  createdAt: z.string().datetime(),
+});
+export type AdminAuditLogItem = z.infer<typeof adminAuditLogItemSchema>;
+
+export const adminAuditLogsQuerySchema = z.object({
+  action: z.string().trim().min(1).optional(),
+  outcome: z.enum(['SUCCEEDED', 'FAILED']).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+export type AdminAuditLogsQuery = z.infer<typeof adminAuditLogsQuerySchema>;
+
+export const adminAuditLogsResponseSchema = z.object({
+  data: z.array(adminAuditLogItemSchema),
+  pagination: z.object({
+    page: z.number().int().positive(),
+    pageSize: z.number().int().positive(),
+    total: z.number().int().nonnegative(),
+  }),
+});
+export type AdminAuditLogsResponse = z.infer<typeof adminAuditLogsResponseSchema>;

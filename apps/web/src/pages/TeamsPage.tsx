@@ -6,10 +6,10 @@ import { AdminApiError, createTenant, fetchTenants, updateTenant } from '../serv
 
 export interface TeamsPageProps {
   apiBaseUrl: string;
-  adminSecret: string;
+  csrfToken: string | null;
 }
 
-export function TeamsPage({ apiBaseUrl, adminSecret }: TeamsPageProps) {
+export function TeamsPage({ apiBaseUrl, csrfToken }: TeamsPageProps) {
   const [tenants, setTenants] = useState<TenantResponse[]>([]);
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
@@ -22,14 +22,14 @@ export function TeamsPage({ apiBaseUrl, adminSecret }: TeamsPageProps) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchTenants(apiBaseUrl, adminSecret);
+      const res = await fetchTenants(apiBaseUrl, csrfToken);
       setTenants(res);
     } catch (err) {
       setError(err instanceof AdminApiError ? err.message : 'Failed to load teams');
     } finally {
       setLoading(false);
     }
-  }, [apiBaseUrl, adminSecret]);
+  }, [apiBaseUrl, csrfToken]);
 
   useEffect(() => {
     void loadData();
@@ -40,7 +40,7 @@ export function TeamsPage({ apiBaseUrl, adminSecret }: TeamsPageProps) {
     setSubmitting(true);
     setError(null);
     try {
-      await createTenant(apiBaseUrl, adminSecret, {
+      await createTenant(apiBaseUrl, csrfToken, {
         name: name.trim(),
         slug: slug.trim(),
         requestsPerMinute: Number(rpm) || 600,
@@ -58,7 +58,7 @@ export function TeamsPage({ apiBaseUrl, adminSecret }: TeamsPageProps) {
   async function handleToggleStatus(tenant: TenantResponse) {
     setError(null);
     try {
-      await updateTenant(apiBaseUrl, adminSecret, tenant.id, {
+      await updateTenant(apiBaseUrl, csrfToken, tenant.id, {
         status: tenant.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE',
       });
       await loadData();

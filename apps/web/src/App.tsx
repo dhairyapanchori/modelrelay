@@ -31,7 +31,8 @@ export interface AppProps {
 
 export function App({ apiBaseUrl: propApiBaseUrl }: AppProps) {
   const apiBaseUrl = propApiBaseUrl ?? getDefaultApiBaseUrl();
-  const { adminSecret, isAuthenticating, authError, login, logout } = useAdminAuth(apiBaseUrl);
+  const { authenticated, csrfToken, isAuthenticating, authError, login, logout } =
+    useAdminAuth(apiBaseUrl);
 
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
   const [range, setRange] = useState<ObservabilityRange>('24h');
@@ -60,7 +61,7 @@ export function App({ apiBaseUrl: propApiBaseUrl }: AppProps) {
     };
   }, [apiBaseUrl]);
 
-  if (!adminSecret) {
+  if (!authenticated) {
     return (
       <LoginPage
         apiBaseUrl={apiBaseUrl}
@@ -112,7 +113,11 @@ export function App({ apiBaseUrl: propApiBaseUrl }: AppProps) {
               </span>
             </div>
           </div>
-          <button type="button" className="btn btn-secondary btn-full" onClick={logout}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-full"
+            onClick={() => void logout()}
+          >
             Sign Out
           </button>
         </div>
@@ -137,7 +142,7 @@ export function App({ apiBaseUrl: propApiBaseUrl }: AppProps) {
           {activeTab === 'overview' ? (
             <OverviewPage
               apiBaseUrl={apiBaseUrl}
-              adminSecret={adminSecret}
+              csrfToken={csrfToken}
               range={range}
               onRangeChange={setRange}
             />
@@ -145,7 +150,7 @@ export function App({ apiBaseUrl: propApiBaseUrl }: AppProps) {
           {activeTab === 'providers' ? (
             <ProvidersPage
               apiBaseUrl={apiBaseUrl}
-              adminSecret={adminSecret}
+              csrfToken={csrfToken}
               range={range}
               onRangeChange={setRange}
             />
@@ -153,19 +158,19 @@ export function App({ apiBaseUrl: propApiBaseUrl }: AppProps) {
           {activeTab === 'requests' ? (
             <RequestsPage
               apiBaseUrl={apiBaseUrl}
-              adminSecret={adminSecret}
+              csrfToken={csrfToken}
               range={range}
               onRangeChange={setRange}
             />
           ) : null}
           {activeTab === 'usage' ? (
-            <UsagePage apiBaseUrl={apiBaseUrl} adminSecret={adminSecret} />
+            <UsagePage apiBaseUrl={apiBaseUrl} csrfToken={csrfToken} />
           ) : null}
           {activeTab === 'teams' ? (
-            <TeamsPage apiBaseUrl={apiBaseUrl} adminSecret={adminSecret} />
+            <TeamsPage apiBaseUrl={apiBaseUrl} csrfToken={csrfToken} />
           ) : null}
           {activeTab === 'keys' ? (
-            <ApiKeysPage apiBaseUrl={apiBaseUrl} adminSecret={adminSecret} />
+            <ApiKeysPage apiBaseUrl={apiBaseUrl} csrfToken={csrfToken} />
           ) : null}
         </div>
       </main>

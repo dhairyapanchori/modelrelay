@@ -12,10 +12,10 @@ import {
 
 export interface ApiKeysPageProps {
   apiBaseUrl: string;
-  adminSecret: string;
+  csrfToken: string | null;
 }
 
-export function ApiKeysPage({ apiBaseUrl, adminSecret }: ApiKeysPageProps) {
+export function ApiKeysPage({ apiBaseUrl, csrfToken }: ApiKeysPageProps) {
   const [tenants, setTenants] = useState<TenantResponse[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState('');
   const [keys, setKeys] = useState<ApiKeyMetadata[]>([]);
@@ -28,7 +28,7 @@ export function ApiKeysPage({ apiBaseUrl, adminSecret }: ApiKeysPageProps) {
 
   useEffect(() => {
     setLoading(true);
-    void fetchTenants(apiBaseUrl, adminSecret)
+    void fetchTenants(apiBaseUrl, csrfToken)
       .then((res) => {
         setTenants(res);
         if (res.length > 0) {
@@ -41,18 +41,18 @@ export function ApiKeysPage({ apiBaseUrl, adminSecret }: ApiKeysPageProps) {
       .finally(() => {
         setLoading(false);
       });
-  }, [apiBaseUrl, adminSecret]);
+  }, [apiBaseUrl, csrfToken]);
 
   const loadKeys = useCallback(async () => {
     if (!selectedTenantId) return;
     setError(null);
     try {
-      const res = await fetchApiKeys(apiBaseUrl, adminSecret, selectedTenantId);
+      const res = await fetchApiKeys(apiBaseUrl, csrfToken, selectedTenantId);
       setKeys(res);
     } catch (err) {
       setError(err instanceof AdminApiError ? err.message : 'Failed to load API keys');
     }
-  }, [apiBaseUrl, adminSecret, selectedTenantId]);
+  }, [apiBaseUrl, csrfToken, selectedTenantId]);
 
   useEffect(() => {
     void loadKeys();
@@ -64,7 +64,7 @@ export function ApiKeysPage({ apiBaseUrl, adminSecret }: ApiKeysPageProps) {
     setCreating(true);
     setError(null);
     try {
-      const created = await createApiKey(apiBaseUrl, adminSecret, selectedTenantId, {
+      const created = await createApiKey(apiBaseUrl, csrfToken, selectedTenantId, {
         name: keyName.trim(),
         requestsPerMinute: Number(keyRpm) || 60,
       });
@@ -81,7 +81,7 @@ export function ApiKeysPage({ apiBaseUrl, adminSecret }: ApiKeysPageProps) {
   async function handleRevoke(apiKeyId: string) {
     setError(null);
     try {
-      await revokeApiKey(apiBaseUrl, adminSecret, apiKeyId);
+      await revokeApiKey(apiBaseUrl, csrfToken, apiKeyId);
       await loadKeys();
     } catch (err) {
       setError(err instanceof AdminApiError ? err.message : 'Failed to revoke API key');

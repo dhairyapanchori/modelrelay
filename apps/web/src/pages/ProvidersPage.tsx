@@ -11,17 +11,12 @@ import { AdminApiError, fetchPricing, fetchProviders } from '../services/admin-a
 
 export interface ProvidersPageProps {
   apiBaseUrl: string;
-  adminSecret: string;
+  csrfToken: string | null;
   range: ObservabilityRange;
   onRangeChange: (next: ObservabilityRange) => void;
 }
 
-export function ProvidersPage({
-  apiBaseUrl,
-  adminSecret,
-  range,
-  onRangeChange,
-}: ProvidersPageProps) {
+export function ProvidersPage({ apiBaseUrl, csrfToken, range, onRangeChange }: ProvidersPageProps) {
   const [data, setData] = useState<ObservabilityProvidersResponse | null>(null);
   const [pricing, setPricing] = useState<PricingResponse[]>([]);
   const [loading, setLoading] = useState(true);
@@ -32,8 +27,8 @@ export function ProvidersPage({
     setError(null);
     try {
       const [provRes, priceRes] = await Promise.all([
-        fetchProviders(apiBaseUrl, adminSecret, range),
-        fetchPricing(apiBaseUrl, adminSecret),
+        fetchProviders(apiBaseUrl, csrfToken, range),
+        fetchPricing(apiBaseUrl, csrfToken),
       ]);
       setData(provRes);
       setPricing(priceRes);
@@ -42,7 +37,7 @@ export function ProvidersPage({
     } finally {
       setLoading(false);
     }
-  }, [apiBaseUrl, adminSecret, range]);
+  }, [apiBaseUrl, csrfToken, range]);
 
   useEffect(() => {
     void loadData();

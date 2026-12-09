@@ -1,19 +1,25 @@
-import { useCallback, useState } from 'react';
-import { AdminApiError, fetchOverview } from '../services/admin-api.js';
+import { useCallback, useRef, useState } from 'react';
+import { AdminApiError, adminLogin, adminLogout } from '../services/admin-api.js';
 
 export interface AdminAuthState {
-  adminSecret: string | null;
+  authenticated: boolean;
+  csrfToken: string | null;
   isAuthenticating: boolean;
   authError: string | null;
   login: (secret: string) => Promise<boolean>;
-  logout: () => void;
+  logout: () => Promise<void>;
   clearError: () => void;
+  getAbortSignal: () => AbortSignal;
 }
 
 export function useAdminAuth(apiBaseUrl: string): AdminAuthState {
-  const [adminSecret, setAdminSecret] = useState<string | null>(null);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [csrfToken, setCsrfToken] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController>(new AbortController());
+
+  const getAbortSignal = useCallback((): AbortSignal => abortControllerRef.current.signal, []);
 
   const login = useCallback(
     async (secret: string): Promise<boolean> => {
@@ -26,8 +32,10 @@ export function useAdminAuth(apiBaseUrl: string): AdminAuthState {
       setIsAuthenticating(true);
       setAuthError(null);
       try {
-        await fetchOverview(apiBaseUrl, trimmed, '24h');
-        setAdminSecret(trimmed);
+        const session = await adminLogin(apiBaseUrl, trimmed);
+        abortControllerRef.current = new AbortController();
+        setCsrfToken(session.csrfToken);
+        setAuthenticated(session.authenticated);
         return true;
       } catch (err) {
         if (err instanceof AdminApiError) {
@@ -43,21 +51,33 @@ export function useAdminAuth(apiBaseUrl: string): AdminAuthState {
     [apiBaseUrl],
   );
 
-  const logout = useCallback(() => {
-    setAdminSecret(null);
+  const logout = useCallback(async (): Promise<void> => {
+    abortControllerRef.current.abort();
+    const tokenSnapshot = csrfToken;
+    setAuthenticated(false);
+    setCsrfToken(null);
     setAuthError(null);
-  }, []);
+    try {
+      await adminLogout(apiBaseUrl, tokenSnapshot);
+    } catch {
+      // Clear local session state even if network logout fails
+    } finally {
+      abortControllerRef.current = new AbortController();
+    }
+  }, [apiBaseUrl, csrfToken]);
 
   const clearError = useCallback(() => {
     setAuthError(null);
   }, []);
 
   return {
-    adminSecret,
+    authenticated,
+    csrfToken,
     isAuthenticating,
     authError,
     login,
     logout,
     clearError,
+    getAbortSignal,
   };
 }

@@ -158,8 +158,28 @@ describe('parseEnv', () => {
       DATABASE_URL: 'postgresql://user:pass@db:5432/modelrelay',
       REDIS_URL: 'redis://redis:6379',
       ADMIN_SECRET: 'super-secure-production-secret-value-1234',
+      CORS_ORIGIN: 'https://modelrelay.example.com',
     });
     expect(prod.NODE_ENV).toBe('production');
     expect(prod.ADMIN_SECRET).toBe('super-secure-production-secret-value-1234');
+    expect(prod.ADMIN_SECRET_HEADER_ENABLED).toBe(false);
+
+    expect(() =>
+      parseEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://user:pass@db:5432/modelrelay',
+        REDIS_URL: 'redis://redis:6379',
+        ADMIN_SECRET: 'super-secure-production-secret-value-1234',
+        CORS_ORIGIN: '*',
+      }),
+    ).toThrow(/Wildcard CORS_ORIGIN/);
+  });
+
+  it('supports *_FILE secret loading and fails cleanly on missing secret files', () => {
+    expect(() =>
+      parseEnv({
+        ADMIN_SECRET_FILE: '/nonexistent/path/to/admin_secret',
+      }),
+    ).toThrow(/Unable to read secret file for ADMIN_SECRET_FILE/);
   });
 });

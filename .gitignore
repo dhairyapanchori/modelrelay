@@ -23,6 +23,12 @@ pnpm-debug.log*
 *.db
 *.sqlite
 *.sqlite3
+*.dump
+*.bak
+*.sql
+!apps/api/prisma/migrations/**/*.sql
+backups/
+secrets/
 postgres-data/
 redis-data/
 

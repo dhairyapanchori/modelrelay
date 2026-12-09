@@ -65,10 +65,11 @@ export function LoginPage({ apiBaseUrl, isAuthenticating, authError, onLogin }: 
         </form>
 
         <div className="login-security-note">
-          Security notice: The admin secret is held strictly in browser memory for this tab session
-          and is never persisted to <code className="mono">localStorage</code>,{' '}
-          <code className="mono">sessionStorage</code>, or URLs. Target API:{' '}
-          <code className="mono">{apiBaseUrl}</code>
+          Security notice: Your credential is exchanged once for an{' '}
+          <code className="mono">HttpOnly</code> server-managed session cookie; only a short-lived
+          CSRF token is held in memory for this tab and nothing is persisted to{' '}
+          <code className="mono">localStorage</code> or <code className="mono">sessionStorage</code>
+          . Target API: <code className="mono">{apiBaseUrl || window.location.origin}</code>
         </div>
       </div>
     </div>

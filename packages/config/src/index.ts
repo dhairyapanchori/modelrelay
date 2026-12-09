@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 export const PLACEHOLDER_ADMIN_SECRET = 'replace-with-a-secure-random-secret-min-32-chars';
@@ -182,6 +183,20 @@ export const envSchema = z
     OTEL_METRICS_ENABLED: booleanFromEnv(true),
     OTEL_METRICS_HOST: z.string().trim().min(1).default('127.0.0.1'),
     OTEL_METRICS_PORT: z.coerce.number().int().min(1).max(65535).default(9464),
+
+    // Phase 8: Admin Session Auth, CSRF, and Reverse Proxy Hardening
+    ADMIN_SESSION_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(1800),
+    ADMIN_LOGIN_RPM: z.coerce.number().int().min(1).max(100).default(5),
+    ADMIN_SECRET_HEADER_ENABLED: z.preprocess((val) => {
+      if (typeof val === 'string') {
+        const normalized = val.trim().toLowerCase();
+        if (normalized === 'true' || normalized === '1') return true;
+        if (normalized === 'false' || normalized === '0') return false;
+        if (normalized === '') return undefined;
+      }
+      return val;
+    }, z.boolean().optional()),
+    TRUST_PROXY: booleanFromEnv(false),
   })
   .superRefine((data, ctx) => {
     if (data.RETRY_MAX_DELAY_MS < data.RETRY_BASE_DELAY_MS) {
@@ -214,6 +229,13 @@ export const envSchema = z
           message: 'A non-placeholder ADMIN_SECRET (min 16 chars) is required in production',
         });
       }
+      if (data.CORS_ORIGIN.trim() === '*') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['CORS_ORIGIN'],
+          message: 'Wildcard CORS_ORIGIN="*" is not allowed in production',
+        });
+      }
     }
   })
   .transform((data) => ({
@@ -223,16 +245,55 @@ export const envSchema = z
       'postgresql://modelrelay:modelrelay@localhost:5432/modelrelay?schema=public',
     REDIS_URL: data.REDIS_URL ?? 'redis://localhost:6379',
     ADMIN_SECRET: data.ADMIN_SECRET ?? PLACEHOLDER_ADMIN_SECRET,
+    ADMIN_SECRET_HEADER_ENABLED: data.ADMIN_SECRET_HEADER_ENABLED ?? data.NODE_ENV !== 'production',
   }));
 
 export type EnvConfig = z.infer<typeof envSchema>;
+
+const SECRET_FILE_KEYS = [
+  'ADMIN_SECRET',
+  'DATABASE_URL',
+  'REDIS_URL',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+] as const;
+
+function resolveSecretFiles(
+  rawEnv: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const resolved: Record<string, string | undefined> = { ...rawEnv };
+  for (const key of SECRET_FILE_KEYS) {
+    const fileKey = `${key}_FILE`;
+    const filePath = resolved[fileKey]?.trim();
+    if (!filePath) {
+      continue;
+    }
+    if (resolved[key] && resolved[key].trim().length > 0) {
+      continue;
+    }
+    let content: string;
+    try {
+      content = readFileSync(filePath, 'utf8').trim();
+    } catch {
+      throw new Error(
+        `Invalid environment configuration: Unable to read secret file for ${fileKey}`,
+      );
+    }
+    if (content.length === 0) {
+      throw new Error(`Invalid environment configuration: Secret file for ${fileKey} is empty`);
+    }
+    resolved[key] = content;
+  }
+  return resolved;
+}
 
 /**
  * Parses and validates environment variables against the ModelRelay schema.
  * Throws a descriptive Error if validation fails.
  */
 export function parseEnv(rawEnv: Record<string, string | undefined> = process.env): EnvConfig {
-  const result = envSchema.safeParse(rawEnv);
+  const resolved = resolveSecretFiles(rawEnv);
+  const result = envSchema.safeParse(resolved);
   if (!result.success) {
     const formatted = result.error.issues
       .map((issue) => `${issue.path.join('.') || 'env'}: ${issue.message}`)

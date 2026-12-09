@@ -1,4 +1,5 @@
 import type {
+  AdminSessionResponse,
   ApiErrorResponse,
   ApiKeyMetadata,
   CreateApiKeyRequest,
@@ -31,23 +32,35 @@ export class AdminApiError extends Error {
 
 export function getDefaultApiBaseUrl(): string {
   const envUrl = import.meta.env.VITE_API_BASE_URL as string | undefined;
-  return envUrl && envUrl.length > 0 ? envUrl : 'http://localhost:3001';
+  if (envUrl && envUrl.length > 0) {
+    return envUrl;
+  }
+  if (typeof window !== 'undefined' && window.location.port !== '5173') {
+    return '';
+  }
+  return 'http://localhost:3001';
 }
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 async function adminFetch<T>(
   baseUrl: string,
   path: string,
-  adminSecret: string,
+  csrfToken: string | null,
   init?: RequestInit,
 ): Promise<T> {
   const headers = new Headers(init?.headers);
-  headers.set('x-admin-secret', adminSecret);
+  const method = (init?.method ?? 'GET').toUpperCase();
+  if (MUTATING_METHODS.has(method) && csrfToken) {
+    headers.set('x-csrf-token', csrfToken);
+  }
   if (init?.body !== undefined && !headers.has('content-type')) {
     headers.set('content-type', 'application/json');
   }
 
   const response = await fetch(`${baseUrl}${path}`, {
     ...init,
+    credentials: 'include',
     headers,
   });
 
@@ -69,6 +82,19 @@ async function adminFetch<T>(
   return (await response.json()) as T;
 }
 
+export async function adminLogin(baseUrl: string, secret: string): Promise<AdminSessionResponse> {
+  return adminFetch<AdminSessionResponse>(baseUrl, '/v1/admin/auth/login', null, {
+    method: 'POST',
+    body: JSON.stringify({ secret }),
+  });
+}
+
+export async function adminLogout(baseUrl: string, csrfToken: string | null): Promise<void> {
+  await adminFetch<AdminSessionResponse>(baseUrl, '/v1/admin/auth/logout', csrfToken, {
+    method: 'POST',
+  });
+}
+
 export async function fetchHealth(baseUrl: string): Promise<{
   liveness: LivenessResponse | null;
   readiness: ReadinessResponse | null;
@@ -87,37 +113,43 @@ export async function fetchHealth(baseUrl: string): Promise<{
 
 export function fetchOverview(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   range: ObservabilityRange,
+  signal?: AbortSignal,
 ): Promise<ObservabilityOverview> {
   return adminFetch<ObservabilityOverview>(
     baseUrl,
     `/v1/admin/observability/overview?range=${encodeURIComponent(range)}`,
-    adminSecret,
+    csrfToken,
+    signal ? { signal } : undefined,
   );
 }
 
 export function fetchTimeseries(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   range: ObservabilityRange,
+  signal?: AbortSignal,
 ): Promise<ObservabilityTimeseriesResponse> {
   return adminFetch<ObservabilityTimeseriesResponse>(
     baseUrl,
     `/v1/admin/observability/timeseries?range=${encodeURIComponent(range)}`,
-    adminSecret,
+    csrfToken,
+    signal ? { signal } : undefined,
   );
 }
 
 export function fetchProviders(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   range: ObservabilityRange,
+  signal?: AbortSignal,
 ): Promise<ObservabilityProvidersResponse> {
   return adminFetch<ObservabilityProvidersResponse>(
     baseUrl,
     `/v1/admin/observability/providers?range=${encodeURIComponent(range)}`,
-    adminSecret,
+    csrfToken,
+    signal ? { signal } : undefined,
   );
 }
 
@@ -133,8 +165,9 @@ export interface RequestsFilterParams {
 
 export function fetchRequests(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   params: RequestsFilterParams,
+  signal?: AbortSignal,
 ): Promise<ObservabilityRequestsResponse> {
   const qs = new URLSearchParams();
   if (params.range) qs.set('range', params.range);
@@ -147,20 +180,30 @@ export function fetchRequests(
   return adminFetch<ObservabilityRequestsResponse>(
     baseUrl,
     `/v1/admin/observability/requests?${qs.toString()}`,
-    adminSecret,
+    csrfToken,
+    signal ? { signal } : undefined,
   );
 }
 
-export function fetchTenants(baseUrl: string, adminSecret: string): Promise<TenantResponse[]> {
-  return adminFetch<TenantResponse[]>(baseUrl, '/v1/admin/tenants', adminSecret);
+export function fetchTenants(
+  baseUrl: string,
+  csrfToken: string | null,
+  signal?: AbortSignal,
+): Promise<TenantResponse[]> {
+  return adminFetch<TenantResponse[]>(
+    baseUrl,
+    '/v1/admin/tenants',
+    csrfToken,
+    signal ? { signal } : undefined,
+  );
 }
 
 export function createTenant(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   body: CreateTenantRequest,
 ): Promise<TenantResponse> {
-  return adminFetch<TenantResponse>(baseUrl, '/v1/admin/tenants', adminSecret, {
+  return adminFetch<TenantResponse>(baseUrl, '/v1/admin/tenants', csrfToken, {
     method: 'POST',
     body: JSON.stringify(body),
   });
@@ -168,14 +211,14 @@ export function createTenant(
 
 export function updateTenant(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   tenantId: string,
   body: UpdateTenantRequest,
 ): Promise<TenantResponse> {
   return adminFetch<TenantResponse>(
     baseUrl,
     `/v1/admin/tenants/${encodeURIComponent(tenantId)}`,
-    adminSecret,
+    csrfToken,
     {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -185,26 +228,28 @@ export function updateTenant(
 
 export function fetchApiKeys(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   tenantId: string,
+  signal?: AbortSignal,
 ): Promise<ApiKeyMetadata[]> {
   return adminFetch<ApiKeyMetadata[]>(
     baseUrl,
     `/v1/admin/tenants/${encodeURIComponent(tenantId)}/api-keys`,
-    adminSecret,
+    csrfToken,
+    signal ? { signal } : undefined,
   );
 }
 
 export function createApiKey(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   tenantId: string,
   body: CreateApiKeyRequest,
 ): Promise<CreateApiKeyResponse> {
   return adminFetch<CreateApiKeyResponse>(
     baseUrl,
     `/v1/admin/tenants/${encodeURIComponent(tenantId)}/api-keys`,
-    adminSecret,
+    csrfToken,
     {
       method: 'POST',
       body: JSON.stringify(body),
@@ -214,13 +259,13 @@ export function createApiKey(
 
 export function revokeApiKey(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   apiKeyId: string,
 ): Promise<ApiKeyMetadata> {
   return adminFetch<ApiKeyMetadata>(
     baseUrl,
     `/v1/admin/api-keys/${encodeURIComponent(apiKeyId)}`,
-    adminSecret,
+    csrfToken,
     {
       method: 'DELETE',
     },
@@ -229,26 +274,28 @@ export function revokeApiKey(
 
 export function fetchTenantBudget(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   tenantId: string,
+  signal?: AbortSignal,
 ): Promise<TenantBudgetSummary> {
   return adminFetch<TenantBudgetSummary>(
     baseUrl,
     `/v1/admin/tenants/${encodeURIComponent(tenantId)}/budgets`,
-    adminSecret,
+    csrfToken,
+    signal ? { signal } : undefined,
   );
 }
 
 export function updateTenantBudget(
   baseUrl: string,
-  adminSecret: string,
+  csrfToken: string | null,
   tenantId: string,
   body: UpdateTenantBudgetsRequest,
 ): Promise<TenantBudgetSummary> {
   return adminFetch<TenantBudgetSummary>(
     baseUrl,
     `/v1/admin/tenants/${encodeURIComponent(tenantId)}/budgets`,
-    adminSecret,
+    csrfToken,
     {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -256,6 +303,15 @@ export function updateTenantBudget(
   );
 }
 
-export function fetchPricing(baseUrl: string, adminSecret: string): Promise<PricingResponse[]> {
-  return adminFetch<PricingResponse[]>(baseUrl, '/v1/admin/pricing', adminSecret);
+export function fetchPricing(
+  baseUrl: string,
+  csrfToken: string | null,
+  signal?: AbortSignal,
+): Promise<PricingResponse[]> {
+  return adminFetch<PricingResponse[]>(
+    baseUrl,
+    '/v1/admin/pricing',
+    csrfToken,
+    signal ? { signal } : undefined,
+  );
 }
