@@ -159,7 +159,9 @@ describe('RetryPolicy & Retry-After', () => {
       { random: () => 1 },
     );
 
-    setTimeout(() => controller.abort(), 15);
+    setTimeout(() => {
+      controller.abort();
+    }, 15);
 
     await expect(
       policy.execute(
