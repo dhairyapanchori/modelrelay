@@ -2,6 +2,13 @@ import { z } from 'zod';
 
 const PLACEHOLDER_ADMIN_SECRET = 'replace-with-a-secure-random-secret-min-32-chars';
 
+const optionalNonEmptyString = z.preprocess((val) => {
+  if (typeof val === 'string' && val.trim() === '') {
+    return undefined;
+  }
+  return val;
+}, z.string().trim().min(1).optional());
+
 export const nodeEnvSchema = z.enum(['development', 'test', 'production']);
 export const logLevelSchema = z.enum([
   'fatal',
@@ -44,6 +51,14 @@ export const envSchema = z
       )
       .optional(),
     ADMIN_SECRET: z.string().min(16).optional(),
+
+    // Phase 3: Optional Provider Integrations
+    OPENAI_API_KEY: optionalNonEmptyString,
+    ANTHROPIC_API_KEY: optionalNonEmptyString,
+    OPENAI_MODEL: z.string().trim().min(1).default('gpt-6.2-sol'),
+    ANTHROPIC_MODEL: z.string().trim().min(1).default('claude-sonnet-5-5'),
+    PROVIDER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
+    PROVIDER_DEFAULT_MAX_TOKENS: z.coerce.number().int().min(16).max(16384).default(1024),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {

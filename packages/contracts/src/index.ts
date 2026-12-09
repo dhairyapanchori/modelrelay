@@ -68,7 +68,7 @@ export const chatCompletionRequestSchema = z.object({
   max_tokens: z
     .number()
     .int('max_tokens must be an integer')
-    .min(1, 'max_tokens must be >= 1')
+    .min(16, 'max_tokens must be >= 16')
     .max(16384, 'max_tokens must be <= 16384')
     .optional(),
   stream: z.boolean().optional().default(false),

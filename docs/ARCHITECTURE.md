@@ -18,9 +18,9 @@ flowchart LR
 
   API --> API_Internals
   Gateway -->|ModelResolver + ProviderRegistry| Providers[packages/providers]
-  Providers --> Mock[MockProvider - Phase 2]
-  Providers -.->|Phase 3+| OpenAI[OpenAI]
-  Providers -.->|Phase 3+| Anthropic[Anthropic]
+  Providers --> Mock[MockProvider - Always Registered]
+  Providers --> OpenAI[OpenAIProvider - Responses API]
+  Providers --> Anthropic[AnthropicProvider - Messages API]
 
   subgraph State_Plane[State Plane]
     PG[(PostgreSQL / Prisma)]
@@ -38,12 +38,14 @@ flowchart LR
 - **Web (`apps/web`):** React + TypeScript + Vite operator dashboard. In Phase 1–2, it renders the navigation shell, polls `/health/live` and `/health/ready`, and displays clearly marked placeholders for providers and usage metrics.
 - **API Control Routes (Phase 4+):** Will manage tenants, API keys, provider configurations, and routing policies.
 
-### 2. Data Plane (Phase 2 Core Gateway)
+### 2. Data Plane (Phase 3 Provider Integrations)
 
 - `POST /v1/chat/completions` and `GET /v1/models` implement the standardized OpenAI-compatible gateway contract:
-  `Fastify route -> Zod validation -> ModelResolver -> ProviderRegistry -> ProviderAdapter -> Response normalization`.
+  `Fastify route -> Zod validation -> GatewayService -> ModelResolver -> ProviderRegistry -> ProviderAdapter -> Response normalization`.
+- `OpenAIProvider` uses the official `openai` SDK (`client.responses.create`) and `AnthropicProvider` uses `@anthropic-ai/sdk` (`client.messages.create`), both configured with `maxRetries: 0` and `PROVIDER_TIMEOUT_MS` (default `30000`ms).
+- `MockProvider` remains registered at `modelrelay/mock` for zero-cost local testing.
 - Every request receives a unique `x-request-id` header, and `LOG_REDACT_PATHS` redacts sensitive headers and `req.body.messages`.
-- Streaming (`stream=true`), real provider integrations, authentication, rate limiting, and circuit breakers are deferred to Phase 3+.
+- Streaming (`stream=true`), authentication, rate limiting, retries, failover, and circuit breakers are deferred to Phase 4+.
 - Kept isolated from `/health/*` routes so liveness and readiness probes remain fast and unauthenticated.
 
 ### 3. State Plane

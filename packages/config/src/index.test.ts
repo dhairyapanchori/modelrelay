@@ -10,6 +10,38 @@ describe('parseEnv', () => {
     expect(env.DATABASE_URL).toContain('postgresql://');
     expect(env.REDIS_URL).toContain('redis://');
     expect(env.ADMIN_SECRET).toBeTruthy();
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(env.OPENAI_MODEL).toBe('gpt-6.2-sol');
+    expect(env.ANTHROPIC_MODEL).toBe('claude-sonnet-5-5');
+    expect(env.PROVIDER_TIMEOUT_MS).toBe(30000);
+    expect(env.PROVIDER_DEFAULT_MAX_TOKENS).toBe(1024);
+  });
+
+  it('treats empty or whitespace-only provider API keys as not configured', () => {
+    const env = parseEnv({
+      OPENAI_API_KEY: '',
+      ANTHROPIC_API_KEY: '   ',
+    });
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it('accepts valid provider API keys, custom model IDs, timeout, and default max tokens', () => {
+    const env = parseEnv({
+      OPENAI_API_KEY: 'test-openai-key-placeholder',
+      ANTHROPIC_API_KEY: 'test-anthropic-key-placeholder',
+      OPENAI_MODEL: 'gpt-custom',
+      ANTHROPIC_MODEL: 'claude-custom',
+      PROVIDER_TIMEOUT_MS: '45000',
+      PROVIDER_DEFAULT_MAX_TOKENS: '2048',
+    });
+    expect(env.OPENAI_API_KEY).toBe('test-openai-key-placeholder');
+    expect(env.ANTHROPIC_API_KEY).toBe('test-anthropic-key-placeholder');
+    expect(env.OPENAI_MODEL).toBe('gpt-custom');
+    expect(env.ANTHROPIC_MODEL).toBe('claude-custom');
+    expect(env.PROVIDER_TIMEOUT_MS).toBe(45000);
+    expect(env.PROVIDER_DEFAULT_MAX_TOKENS).toBe(2048);
   });
 
   it('coerces numeric ports and body limits from strings', () => {
@@ -23,8 +55,14 @@ describe('parseEnv', () => {
     expect(env.BODY_LIMIT_BYTES).toBe(2097152);
   });
 
-  it('rejects invalid port numbers and invalid database URLs', () => {
+  it('rejects invalid port numbers, invalid provider timeouts/max tokens, and invalid database URLs', () => {
     expect(() => parseEnv({ API_PORT: '70000' })).toThrow(/Invalid environment configuration/);
+    expect(() => parseEnv({ PROVIDER_TIMEOUT_MS: '100' })).toThrow(
+      /Invalid environment configuration/,
+    );
+    expect(() => parseEnv({ PROVIDER_DEFAULT_MAX_TOKENS: '8' })).toThrow(
+      /Invalid environment configuration/,
+    );
     expect(() => parseEnv({ DATABASE_URL: 'mysql://localhost:3306/db' })).toThrow(
       /DATABASE_URL must be a valid PostgreSQL connection string/,
     );

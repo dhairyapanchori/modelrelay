@@ -54,7 +54,7 @@ export class UnknownProviderError extends AppError {
 }
 
 export class ProviderExecutionError extends AppError {
-  constructor(message: string, statusCode = 502) {
-    super('PROVIDER_ERROR', message, statusCode);
+  constructor(message: string, statusCode = 502, code = 'PROVIDER_ERROR') {
+    super(code, message, statusCode);
   }
 }

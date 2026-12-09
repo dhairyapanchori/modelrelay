@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { EnvConfig } from '@modelrelay/config';
 import type {
   ChatCompletionRequest,
   ChatCompletionResponse,
@@ -11,26 +12,65 @@ import {
   UnsupportedFeatureError,
 } from '@modelrelay/core';
 import {
+  AnthropicProvider,
   MockProvider,
   ModelNotFoundError,
   ModelResolver,
+  OpenAIProvider,
   ProviderAdapterError,
   ProviderNotRegisteredError,
   ProviderRegistry,
 } from '@modelrelay/providers';
 
-export function createDefaultModelResolver(): ModelResolver {
+export function createDefaultModelResolver(env: EnvConfig): ModelResolver {
   const registry = new ProviderRegistry();
-  registry.register(new MockProvider());
+  const createdTimestamp = Math.floor(Date.now() / 1000);
 
+  registry.register(new MockProvider());
   const resolver = new ModelResolver(registry);
   resolver.registerAlias({
     alias: 'modelrelay/mock',
     providerId: 'mock',
     targetModel: 'mock-1',
     ownedBy: 'modelrelay',
-    created: Math.floor(Date.now() / 1000),
+    created: createdTimestamp,
   });
+
+  if (env.OPENAI_API_KEY) {
+    registry.register(
+      new OpenAIProvider({
+        apiKey: env.OPENAI_API_KEY,
+        defaultModel: env.OPENAI_MODEL,
+        timeoutMs: env.PROVIDER_TIMEOUT_MS,
+        defaultMaxTokens: env.PROVIDER_DEFAULT_MAX_TOKENS,
+      }),
+    );
+    resolver.registerAlias({
+      alias: `openai/${env.OPENAI_MODEL}`,
+      providerId: 'openai',
+      targetModel: env.OPENAI_MODEL,
+      ownedBy: 'openai',
+      created: createdTimestamp,
+    });
+  }
+
+  if (env.ANTHROPIC_API_KEY) {
+    registry.register(
+      new AnthropicProvider({
+        apiKey: env.ANTHROPIC_API_KEY,
+        defaultModel: env.ANTHROPIC_MODEL,
+        timeoutMs: env.PROVIDER_TIMEOUT_MS,
+        defaultMaxTokens: env.PROVIDER_DEFAULT_MAX_TOKENS,
+      }),
+    );
+    resolver.registerAlias({
+      alias: `anthropic/${env.ANTHROPIC_MODEL}`,
+      providerId: 'anthropic',
+      targetModel: env.ANTHROPIC_MODEL,
+      ownedBy: 'anthropic',
+      created: createdTimestamp,
+    });
+  }
 
   return resolver;
 }
@@ -43,7 +83,7 @@ export class GatewayService {
   ): Promise<ChatCompletionResponse> {
     if (request.stream) {
       throw new UnsupportedFeatureError(
-        'Streaming responses (stream=true) are not supported in Phase 2; set stream=false or omit it.',
+        'Streaming responses (stream=true) are not supported in Phase 3; set stream=false or omit it.',
       );
     }
 
@@ -91,7 +131,7 @@ export class GatewayService {
       };
     } catch (error) {
       if (error instanceof ProviderAdapterError) {
-        throw new ProviderExecutionError(error.message, error.statusCode);
+        throw new ProviderExecutionError(error.message, error.statusCode, error.code);
       }
       throw new ProviderExecutionError('Upstream provider execution failed');
     }

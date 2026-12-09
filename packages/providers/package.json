@@ -20,5 +20,9 @@
   "devDependencies": {
     "typescript": "5.9.3",
     "vitest": "4.0.14"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
+    "openai": "^7.71.0"
   }
 }

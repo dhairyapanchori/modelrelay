@@ -19,7 +19,7 @@ export interface BuildAppOptions {
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
   const { env, dependencies, enableLogging = true } = options;
-  const gateway = options.gateway ?? new GatewayService(createDefaultModelResolver());
+  const gateway = options.gateway ?? new GatewayService(createDefaultModelResolver(env));
 
   const app = Fastify({
     bodyLimit: env.BODY_LIMIT_BYTES,

@@ -4,10 +4,18 @@ import {
   chatCompletionResponseSchema,
   modelsListResponseSchema,
 } from '@modelrelay/contracts';
-import { ModelResolver, type ProviderAdapter, ProviderRegistry } from '@modelrelay/providers';
-import { describe, expect, it } from 'vitest';
+import {
+  AnthropicProvider,
+  MockProvider,
+  ModelResolver,
+  OpenAIProvider,
+  type ProviderAdapter,
+  ProviderAdapterError,
+  ProviderRegistry,
+} from '@modelrelay/providers';
+import { describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../app.js';
-import { GatewayService } from '../../services/gateway.js';
+import { createDefaultModelResolver, GatewayService } from '../../services/gateway.js';
 
 const mockDependencies = {
   checkPostgres: () => Promise.resolve({ status: 'up' as const, latencyMs: 1 }),
@@ -100,32 +108,18 @@ describe('Gateway v1 endpoints', () => {
     await app.close();
   });
 
-  it('rejects empty messages array with 400 INVALID_REQUEST', async () => {
+  it('rejects empty messages array, invalid temperature, and max_tokens < 16', async () => {
     const app = await buildApp({ env, enableLogging: false, dependencies: mockDependencies });
 
-    const response = await app.inject({
+    const emptyRes = await app.inject({
       method: 'POST',
       url: '/v1/chat/completions',
-      payload: {
-        model: 'modelrelay/mock',
-        messages: [],
-      },
+      payload: { model: 'modelrelay/mock', messages: [] },
     });
+    expect(emptyRes.statusCode).toBe(400);
+    expect(apiErrorResponseSchema.parse(emptyRes.json()).error.code).toBe('INVALID_REQUEST');
 
-    expect(response.statusCode).toBe(400);
-    const parsed = apiErrorResponseSchema.safeParse(response.json());
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.error.code).toBe('INVALID_REQUEST');
-    }
-
-    await app.close();
-  });
-
-  it('rejects out-of-range temperature with 400 INVALID_REQUEST', async () => {
-    const app = await buildApp({ env, enableLogging: false, dependencies: mockDependencies });
-
-    const response = await app.inject({
+    const tempRes = await app.inject({
       method: 'POST',
       url: '/v1/chat/completions',
       payload: {
@@ -134,35 +128,39 @@ describe('Gateway v1 endpoints', () => {
         temperature: 3.5,
       },
     });
+    expect(tempRes.statusCode).toBe(400);
+    expect(apiErrorResponseSchema.parse(tempRes.json()).error.code).toBe('INVALID_REQUEST');
 
-    expect(response.statusCode).toBe(400);
-    const parsed = apiErrorResponseSchema.safeParse(response.json());
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.error.code).toBe('INVALID_REQUEST');
-    }
+    const maxTokensRes = await app.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      payload: {
+        model: 'modelrelay/mock',
+        messages: [{ role: 'user', content: 'Hello' }],
+        max_tokens: 15,
+      },
+    });
+    expect(maxTokensRes.statusCode).toBe(400);
+    expect(apiErrorResponseSchema.parse(maxTokensRes.json()).error.code).toBe('INVALID_REQUEST');
 
     await app.close();
   });
 
-  it('returns 404 MODEL_NOT_FOUND for unknown model alias', async () => {
+  it('returns 404 MODEL_NOT_FOUND for unknown or unconfigured model alias', async () => {
     const app = await buildApp({ env, enableLogging: false, dependencies: mockDependencies });
 
     const response = await app.inject({
       method: 'POST',
       url: '/v1/chat/completions',
       payload: {
-        model: 'openai/gpt-4o',
+        model: 'openai/gpt-6.2-sol',
         messages: [{ role: 'user', content: 'Hello' }],
       },
     });
 
     expect(response.statusCode).toBe(404);
-    const parsed = apiErrorResponseSchema.safeParse(response.json());
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.error.code).toBe('MODEL_NOT_FOUND');
-    }
+    const parsed = apiErrorResponseSchema.parse(response.json());
+    expect(parsed.error.code).toBe('MODEL_NOT_FOUND');
 
     await app.close();
   });
@@ -181,53 +179,182 @@ describe('Gateway v1 endpoints', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const parsed = apiErrorResponseSchema.safeParse(response.json());
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.error.code).toBe('UNSUPPORTED_FEATURE');
-    }
+    expect(apiErrorResponseSchema.parse(response.json()).error.code).toBe('UNSUPPORTED_FEATURE');
 
     await app.close();
   });
 
-  it('GET /v1/models returns registered model aliases from ModelResolver', async () => {
-    const app = await buildApp({ env, enableLogging: false, dependencies: mockDependencies });
+  it('lists only mock model when external provider keys are absent, and lists all when configured', async () => {
+    const noKeysApp = await buildApp({
+      env: parseEnv({ NODE_ENV: 'test' }),
+      enableLogging: false,
+      dependencies: mockDependencies,
+    });
+    const noKeysRes = await noKeysApp.inject({ method: 'GET', url: '/v1/models' });
+    expect(noKeysRes.statusCode).toBe(200);
+    const noKeysList = modelsListResponseSchema.parse(noKeysRes.json());
+    expect(noKeysList.data.map((m) => m.id)).toEqual(['modelrelay/mock']);
+    await noKeysApp.close();
 
-    const response = await app.inject({
-      method: 'GET',
-      url: '/v1/models',
+    const bothKeysEnv = parseEnv({
+      NODE_ENV: 'test',
+      OPENAI_API_KEY: 'test-openai-key',
+      ANTHROPIC_API_KEY: 'test-anthropic-key',
+      OPENAI_MODEL: 'gpt-6.2-sol',
+      ANTHROPIC_MODEL: 'claude-sonnet-5-5',
+    });
+    const resolver = createDefaultModelResolver(bothKeysEnv);
+    const bothApp = await buildApp({
+      env: bothKeysEnv,
+      enableLogging: false,
+      dependencies: mockDependencies,
+      gateway: new GatewayService(resolver),
+    });
+    const bothRes = await bothApp.inject({ method: 'GET', url: '/v1/models' });
+    expect(bothRes.statusCode).toBe(200);
+    const bothList = modelsListResponseSchema.parse(bothRes.json());
+    expect(bothList.data.map((m) => m.id)).toEqual([
+      'modelrelay/mock',
+      'openai/gpt-6.2-sol',
+      'anthropic/claude-sonnet-5-5',
+    ]);
+    await bothApp.close();
+  });
+
+  it('routes openai/ and anthropic/ aliases through their adapters and returns normalized responses', async () => {
+    const registry = new ProviderRegistry();
+    registry.register(new MockProvider());
+    registry.register(
+      new OpenAIProvider({
+        apiKey: 'test-openai',
+        client: {
+          responses: {
+            create: vi.fn(() =>
+              Promise.resolve({
+                output_text: 'OpenAI normalized answer.',
+                status: 'completed',
+                usage: { input_tokens: 11, output_tokens: 5, total_tokens: 16 },
+              }),
+            ),
+          },
+        },
+      }),
+    );
+    registry.register(
+      new AnthropicProvider({
+        apiKey: 'test-anthropic',
+        client: {
+          messages: {
+            create: vi.fn(() =>
+              Promise.resolve({
+                content: [{ type: 'text', text: 'Anthropic normalized answer.' }],
+                stop_reason: 'end_turn',
+                usage: { input_tokens: 14, output_tokens: 6 },
+              }),
+            ),
+          },
+        },
+      }),
+    );
+
+    const resolver = new ModelResolver(registry);
+    const created = Math.floor(Date.now() / 1000);
+    resolver.registerAlias({
+      alias: 'openai/gpt-6.2-sol',
+      providerId: 'openai',
+      targetModel: 'gpt-6.2-sol',
+      ownedBy: 'openai',
+      created,
+    });
+    resolver.registerAlias({
+      alias: 'anthropic/claude-sonnet-5-5',
+      providerId: 'anthropic',
+      targetModel: 'claude-sonnet-5-5',
+      ownedBy: 'anthropic',
+      created,
     });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.headers['x-request-id']).toBeTruthy();
+    const app = await buildApp({
+      env,
+      enableLogging: false,
+      dependencies: mockDependencies,
+      gateway: new GatewayService(resolver),
+    });
 
-    const parsed = modelsListResponseSchema.safeParse(response.json());
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.object).toBe('list');
-      expect(parsed.data.data).toHaveLength(1);
-      expect(parsed.data.data[0]?.id).toBe('modelrelay/mock');
-      expect(parsed.data.data[0]?.provider).toBe('mock');
-    }
+    const openaiRes = await app.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      payload: {
+        model: 'openai/gpt-6.2-sol',
+        messages: [{ role: 'user', content: 'Explain how an API gateway works.' }],
+      },
+    });
+    expect(openaiRes.statusCode).toBe(200);
+    const openaiBody = chatCompletionResponseSchema.parse(openaiRes.json());
+    expect(openaiBody.model).toBe('openai/gpt-6.2-sol');
+    expect(openaiBody.choices[0]?.message.content).toBe('OpenAI normalized answer.');
+    expect(openaiBody.usage).toEqual({
+      prompt_tokens: 11,
+      completion_tokens: 5,
+      total_tokens: 16,
+    });
+
+    const anthropicRes = await app.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      payload: {
+        model: 'anthropic/claude-sonnet-5-5',
+        messages: [{ role: 'user', content: 'Explain how an API gateway works.' }],
+      },
+    });
+    expect(anthropicRes.statusCode).toBe(200);
+    const anthropicBody = chatCompletionResponseSchema.parse(anthropicRes.json());
+    expect(anthropicBody.model).toBe('anthropic/claude-sonnet-5-5');
+    expect(anthropicBody.choices[0]?.message.content).toBe('Anthropic normalized answer.');
+    expect(anthropicBody.usage).toEqual({
+      prompt_tokens: 14,
+      completion_tokens: 6,
+      total_tokens: 20,
+    });
 
     await app.close();
   });
 
-  it('normalizes unexpected provider errors into 502 PROVIDER_ERROR without leaking internal details', async () => {
-    const failingAdapter: ProviderAdapter = {
-      descriptor: {
-        id: 'mock',
-        displayName: 'Failing Mock',
-        capabilities: ['chat'],
-      },
+  it('normalizes provider errors and unexpected failures without leaking secrets or stack details', async () => {
+    const rateLimitedAdapter: ProviderAdapter = {
+      descriptor: { id: 'openai', displayName: 'OpenAI', capabilities: ['chat'] },
+      supportedModels: [{ id: 'gpt-6.2-sol', displayName: 'OpenAI', capabilities: ['chat'] }],
+      validateConfig: () => true,
+      completeChat: () =>
+        Promise.reject(
+          new ProviderAdapterError({
+            providerId: 'openai',
+            code: 'PROVIDER_RATE_LIMITED',
+            message: 'OpenAI rate limit exceeded',
+            statusCode: 429,
+            retryable: true,
+          }),
+        ),
+    };
+
+    const unexpectedFailAdapter: ProviderAdapter = {
+      descriptor: { id: 'mock', displayName: 'Failing Mock', capabilities: ['chat'] },
       supportedModels: [{ id: 'mock-1', displayName: 'Failing Mock', capabilities: ['chat'] }],
       validateConfig: () => true,
       completeChat: () => Promise.reject(new Error('SECRET_INTERNAL_STACK_DETAIL')),
     };
 
     const registry = new ProviderRegistry();
-    registry.register(failingAdapter);
+    registry.register(rateLimitedAdapter);
+    registry.register(unexpectedFailAdapter);
     const resolver = new ModelResolver(registry);
+    resolver.registerAlias({
+      alias: 'openai/gpt-6.2-sol',
+      providerId: 'openai',
+      targetModel: 'gpt-6.2-sol',
+      ownedBy: 'openai',
+      created: 1700000000,
+    });
     resolver.registerAlias({
       alias: 'modelrelay/mock',
       providerId: 'mock',
@@ -243,7 +370,18 @@ describe('Gateway v1 endpoints', () => {
       gateway: new GatewayService(resolver),
     });
 
-    const response = await app.inject({
+    const rateRes = await app.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      payload: {
+        model: 'openai/gpt-6.2-sol',
+        messages: [{ role: 'user', content: 'Test rate limit' }],
+      },
+    });
+    expect(rateRes.statusCode).toBe(429);
+    expect(apiErrorResponseSchema.parse(rateRes.json()).error.code).toBe('PROVIDER_RATE_LIMITED');
+
+    const failRes = await app.inject({
       method: 'POST',
       url: '/v1/chat/completions',
       payload: {
@@ -251,15 +389,11 @@ describe('Gateway v1 endpoints', () => {
         messages: [{ role: 'user', content: 'Trigger failure' }],
       },
     });
-
-    expect(response.statusCode).toBe(502);
-    const parsed = apiErrorResponseSchema.safeParse(response.json());
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.error.code).toBe('PROVIDER_ERROR');
-      expect(parsed.data.error.message).not.toContain('SECRET_INTERNAL_STACK_DETAIL');
-      expect(parsed.data.error.requestId).toBe(response.headers['x-request-id']);
-    }
+    expect(failRes.statusCode).toBe(502);
+    const failBody = apiErrorResponseSchema.parse(failRes.json());
+    expect(failBody.error.code).toBe('PROVIDER_ERROR');
+    expect(failBody.error.message).not.toContain('SECRET_INTERNAL_STACK_DETAIL');
+    expect(failBody.error.requestId).toBe(failRes.headers['x-request-id']);
 
     await app.close();
   });

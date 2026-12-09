@@ -42,8 +42,20 @@
 - **Rationale:** Prevents circular workspace dependencies since `@modelrelay/core` already references `@modelrelay/providers`, while keeping API error codes (`AppError` subclasses) consistent at the HTTP boundary.
 - **Rejected Alternative:** Merging `core` and `providers` into one package (blurs the vendor-neutral adapter boundary).
 
-## 8. Explicit Rejection of `stream=true` in Phase 2
+## 8. Explicit Rejection of `stream=true` in Phase 2–3
 
 - **Decision:** Validate `stream` in `chatCompletionRequestSchema` and return `400 UNSUPPORTED_FEATURE` when `stream: true`.
 - **Rationale:** Streaming SSE responses and token-chunk normalization require dedicated framing and error-recovery semantics; silently ignoring `stream=true` would violate client expectations.
 - **Rejected Alternative:** Silently returning a non-streaming JSON response when `stream=true`.
+
+## 9. Official SDKs with `maxRetries: 0` and Explicit Timeout
+
+- **Decision:** Use the official `openai` (Responses API) and `@anthropic-ai/sdk` (Messages API) packages inside `@modelrelay/providers` with `maxRetries: 0` and explicit `PROVIDER_TIMEOUT_MS` (default `30000`ms).
+- **Rationale:** Prevents hidden SDK retry loops from masking upstream latency or conflicting with ModelRelay's centralized retry, circuit-breaker, and failover policies planned for Phase 6.
+- **Rejected Alternative:** Custom `fetch` HTTP clients or leaving SDK default retries enabled.
+
+## 10. Conditional Provider Registration and `max_tokens >= 16`
+
+- **Decision:** Register `OpenAIProvider` and `AnthropicProvider` only when their respective API keys are non-empty, and enforce `max_tokens >= 16` in `chatCompletionRequestSchema`.
+- **Rationale:** Allows local development and CI to run cleanly without external API keys while enforcing OpenAI Responses API's `max_output_tokens >= 16` floor at the gateway validation boundary.
+- **Rejected Alternative:** Failing startup when provider keys are missing, or silently clamping `max_tokens < 16`.
