@@ -8,7 +8,7 @@ on:
 
 jobs:
   verify:
-    name: Format, Lint, Typecheck, Test & Build
+    name: Format, Build, Lint, Typecheck & Test
     runs-on: ubuntu-latest
 
     steps:
@@ -30,14 +30,14 @@ jobs:
       - name: Check formatting
         run: pnpm format:check
 
+      - name: Build all packages and apps
+        run: pnpm build
+
       - name: Run ESLint
         run: pnpm lint
 
       - name: Run TypeScript type checks
         run: pnpm typecheck
-
-      - name: Build all packages and apps
-        run: pnpm build
 
       - name: Run unit tests
         run: pnpm test
