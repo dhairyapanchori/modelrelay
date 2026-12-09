@@ -23,7 +23,7 @@ ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
 
 RUN pnpm --filter @modelrelay/web... build
 
-FROM nginxinc/nginx-unprivileged:stable-alpine AS runner
+FROM nginxinc/nginx-unprivileged:alpine AS runner
 USER 0
 RUN apk upgrade --no-cache
 COPY --chown=101:101 infra/docker/nginx.conf /etc/nginx/conf.d/default.conf
