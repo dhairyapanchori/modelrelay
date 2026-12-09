@@ -10,6 +10,7 @@ import {
   ModelPricingNotConfiguredError,
   ResourceNotFoundError,
 } from '@modelrelay/core';
+import type { RouteCandidate } from '@modelrelay/providers';
 import type {
   AccountingRepository,
   BudgetReservationRecord,
@@ -46,6 +47,7 @@ export interface BudgetReservationConfig {
 
 export interface PreparedBudgetContext {
   pricing: PricingRecord | null;
+  candidatePricing?: Map<string, PricingRecord | null>;
   reservation: BudgetReservationRecord | null;
 }
 
@@ -75,6 +77,147 @@ export class BudgetReservationService {
     private readonly tokenEstimator: TokenEstimator,
     private readonly config: BudgetReservationConfig,
   ) {}
+
+  public async prepareAndReserveForRoute(params: {
+    requestId: string;
+    tenantId: string;
+    apiKeyId: string;
+    candidates: readonly RouteCandidate[];
+    messages: readonly ChatMessage[];
+    requestedMaxTokens?: number;
+    now?: Date;
+  }): Promise<PreparedBudgetContext> {
+    const now = params.now ?? new Date();
+    const candidatePricing = new Map<string, PricingRecord | null>();
+
+    let tenantBudgets;
+    try {
+      tenantBudgets = await this.repository.getTenantBudgetConfig(params.tenantId);
+    } catch {
+      throw new BudgetReservationFailedError('Unable to load tenant budget configuration');
+    }
+
+    if (!tenantBudgets) {
+      throw new ResourceNotFoundError(`Tenant "${params.tenantId}" not found`);
+    }
+
+    const hasDailyBudget = tenantBudgets.dailyBudgetUsd !== null;
+    const hasMonthlyBudget = tenantBudgets.monthlyBudgetUsd !== null;
+    const hasAnyBudget = hasDailyBudget || hasMonthlyBudget;
+
+    for (const candidate of params.candidates) {
+      const key = `${candidate.providerId}:${candidate.targetModel}`;
+      if (candidatePricing.has(key)) {
+        continue;
+      }
+
+      let pricing: PricingRecord | null;
+      try {
+        pricing = await this.pricingService.getActivePricing(
+          candidate.providerId,
+          candidate.targetModel,
+        );
+      } catch {
+        if (hasAnyBudget) {
+          throw new BudgetReservationFailedError('Unable to load model pricing');
+        }
+        pricing = null;
+      }
+
+      if (!pricing && hasAnyBudget) {
+        throw new ModelPricingNotConfiguredError(candidate.providerId, candidate.targetModel);
+      }
+      candidatePricing.set(key, pricing);
+    }
+
+    const primaryCandidate = params.candidates[0];
+    const primaryPricing = primaryCandidate
+      ? (candidatePricing.get(`${primaryCandidate.providerId}:${primaryCandidate.targetModel}`) ??
+        null)
+      : null;
+
+    if (!hasAnyBudget) {
+      return { pricing: primaryPricing, candidatePricing, reservation: null };
+    }
+
+    const estimation = this.tokenEstimator.estimateForReservation(
+      params.messages,
+      params.requestedMaxTokens,
+    );
+
+    let maxPricing: PricingRecord | null = null;
+    let maxCost = new Prisma.Decimal(-1);
+
+    for (const candidate of params.candidates) {
+      const pricing = candidatePricing.get(`${candidate.providerId}:${candidate.targetModel}`);
+      if (!pricing) {
+        throw new ModelPricingNotConfiguredError(candidate.providerId, candidate.targetModel);
+      }
+      const candidateCost = calculateUsageCost({
+        inputTokens: estimation.estimatedInputTokens,
+        outputTokens: estimation.maximumOutputTokens,
+        inputPricePerMillion: pricing.inputPricePerMillion,
+        outputPricePerMillion: pricing.outputPricePerMillion,
+      }).totalCost;
+
+      if (candidateCost.gt(maxCost)) {
+        maxCost = candidateCost;
+        maxPricing = pricing;
+      }
+    }
+
+    if (!maxPricing || maxCost.lt(0)) {
+      const fallbackCandidate = params.candidates[0];
+      throw new ModelPricingNotConfiguredError(
+        fallbackCandidate?.providerId ?? 'unknown',
+        fallbackCandidate?.targetModel ?? 'unknown',
+      );
+    }
+
+    const reservedAmount = applySafetyBufferBps(maxCost, this.config.bufferBps);
+    const dailyBounds = getUtcDailyPeriodBounds(now);
+    const monthlyBounds = getUtcMonthlyPeriodBounds(now);
+    const expiresAt = new Date(now.getTime() + this.config.ttlSeconds * 1000);
+
+    try {
+      const reservation = await this.repository.reserveBudgetAtomic({
+        requestId: params.requestId,
+        tenantId: params.tenantId,
+        apiKeyId: params.apiKeyId,
+        pricingId: maxPricing.id,
+        pricingVersion: maxPricing.version,
+        estimatedInputTokens: estimation.estimatedInputTokens,
+        maximumOutputTokens: estimation.maximumOutputTokens,
+        reservedAmount,
+        expiresAt,
+        ...(tenantBudgets.dailyBudgetUsd !== null
+          ? {
+              dailyPeriod: {
+                periodStart: dailyBounds.periodStart,
+                periodEnd: dailyBounds.periodEnd,
+                limitAmount: tenantBudgets.dailyBudgetUsd,
+              },
+            }
+          : {}),
+        ...(tenantBudgets.monthlyBudgetUsd !== null
+          ? {
+              monthlyPeriod: {
+                periodStart: monthlyBounds.periodStart,
+                periodEnd: monthlyBounds.periodEnd,
+                limitAmount: tenantBudgets.monthlyBudgetUsd,
+              },
+            }
+          : {}),
+      });
+
+      return { pricing: maxPricing, candidatePricing, reservation };
+    } catch (error) {
+      if (error instanceof BudgetExceededError) {
+        throw error;
+      }
+      throw new BudgetReservationFailedError('Failed to reserve tenant budget atomically');
+    }
+  }
 
   public async prepareAndReserve(params: {
     requestId: string;

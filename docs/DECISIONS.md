@@ -83,3 +83,15 @@
 - **Decision:** Enforce at most one active `ModelPricing` row per `(providerId, modelId)` via a PostgreSQL partial unique index while preserving historical versions, and move budgeted requests with `ESTIMATED` or `UNKNOWN` usage to `RECONCILIATION_REQUIRED` rather than silently treating them as `$0`.
 - **Rationale:** Preserves auditability of historical `UsageRecord` costs and prevents simulated `MockProvider` or missing upstream usage from corrupting real billing ledgers.
 - **Rejected Alternative:** Overwriting pricing rows in place or zeroing out unknown usage costs.
+
+## 15. Provider-Scoped Redis Circuit Breakers & Max-Candidate Budget Reservation
+
+- **Decision:** Scope circuit breakers by `providerId` in Redis (`modelrelay:circuit:v1:<providerId>`) using atomic Lua transitions (excluding 429 rate limits from tripping CLOSED circuits as outages), reserve the maximum estimated cost across all eligible route candidates once before execution, and settle using the actual selected provider's pricing.
+- **Rationale:** Sharing circuit state across aliases and API instances prevents hammering an unhealthy upstream provider, while reserving the max candidate cost prevents fallback from silently bypassing team budgets.
+- **Rejected Alternative:** Per-request or per-retry reservations, or falling back to in-memory circuit state on Redis failure.
+
+## 16. Bounded Per-Process Concurrency & AbortSignal-Driven Deadlines
+
+- **Decision:** Enforce per-provider concurrency caps and bounded FIFO queues per API process, and propagate a single absolute request deadline via `AbortSignal` into SDK calls and retry sleeps.
+- **Rationale:** Prevents unbounded memory/queue growth under traffic spikes and avoids `Promise.race` leaks that leave upstream SDK HTTP requests running after timeout or shutdown.
+- **Rejected Alternative:** Unbounded queuing or `Promise.race` timeouts without `AbortSignal`.

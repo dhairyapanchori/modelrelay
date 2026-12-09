@@ -53,14 +53,14 @@ export class UsageAccountingService {
     request: ChatCompletionRequest;
     gateway: GatewayService;
   }): Promise<ChatCompletionResponse> {
-    const resolved = params.gateway.resolveForChat(params.request);
+    const route = params.gateway.resolveRouteForChat(params.request);
+    const primaryCandidate = route.candidates[0];
 
-    const prepared = await this.budgetService.prepareAndReserve({
+    const prepared = await this.budgetService.prepareAndReserveForRoute({
       requestId: params.requestId,
       tenantId: params.tenantId,
       apiKeyId: params.apiKeyId,
-      providerId: resolved.adapter.descriptor.id,
-      modelId: resolved.targetModel,
+      candidates: route.candidates,
       messages: params.request.messages,
       ...(params.request.max_tokens !== undefined
         ? { requestedMaxTokens: params.request.max_tokens }
@@ -70,8 +70,12 @@ export class UsageAccountingService {
     const startedAt = performance.now();
 
     try {
-      const execution = await params.gateway.executeResolvedChat(resolved, params.request);
+      const execution = await params.gateway.executeResilientRoute(route, params.request);
       const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
+
+      const actualPricing =
+        prepared.candidatePricing?.get(`${execution.providerId}:${execution.targetModel}`) ??
+        prepared.pricing;
 
       const hasValidCounts =
         Number.isInteger(execution.usage.promptTokens) &&
@@ -98,12 +102,12 @@ export class UsageAccountingService {
         outputTokens = execution.usage.completionTokens;
         totalTokens = execution.usage.totalTokens;
 
-        if (prepared.pricing) {
+        if (actualPricing) {
           costAmount = calculateUsageCost({
             inputTokens,
             outputTokens,
-            inputPricePerMillion: prepared.pricing.inputPricePerMillion,
-            outputPricePerMillion: prepared.pricing.outputPricePerMillion,
+            inputPricePerMillion: actualPricing.inputPricePerMillion,
+            outputPricePerMillion: actualPricing.outputPricePerMillion,
           }).totalCost;
         }
       }
@@ -115,14 +119,14 @@ export class UsageAccountingService {
         providerId: execution.providerId,
         modelId: execution.targetModel,
         reservationId: prepared.reservation?.id ?? null,
-        pricingId: prepared.pricing?.id ?? null,
-        pricingVersion: prepared.pricing?.version ?? null,
+        pricingId: actualPricing?.id ?? null,
+        pricingVersion: actualPricing?.version ?? null,
         inputTokens,
         outputTokens,
         totalTokens,
         usageSource,
         costAmount,
-        currency: prepared.pricing?.currency ?? 'USD',
+        currency: actualPricing?.currency ?? 'USD',
         latencyMs,
       });
 
@@ -135,8 +139,8 @@ export class UsageAccountingService {
         requestId: params.requestId,
         tenantId: params.tenantId,
         apiKeyId: params.apiKeyId,
-        providerId: resolved.adapter.descriptor.id,
-        modelId: resolved.targetModel,
+        providerId: primaryCandidate?.providerId ?? 'unknown',
+        modelId: primaryCandidate?.targetModel ?? params.request.model,
         reservationId: prepared.reservation?.id ?? null,
         pricingId: prepared.pricing?.id ?? null,
         pricingVersion: prepared.pricing?.version ?? null,

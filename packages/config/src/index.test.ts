@@ -22,6 +22,55 @@ describe('parseEnv', () => {
     expect(env.TOKEN_ESTIMATOR_MESSAGE_OVERHEAD).toBe(4);
     expect(env.BUDGET_RESERVATION_BUFFER_BPS).toBe(1500);
     expect(env.BUDGET_RESERVATION_TTL_SECONDS).toBe(1200);
+    expect(env.RETRY_MAX_ATTEMPTS_PER_PROVIDER).toBe(2);
+    expect(env.RETRY_BASE_DELAY_MS).toBe(250);
+    expect(env.RETRY_MAX_DELAY_MS).toBe(3000);
+    expect(env.GATEWAY_REQUEST_TIMEOUT_MS).toBe(60000);
+    expect(env.CIRCUIT_BREAKER_FAILURE_THRESHOLD).toBe(5);
+    expect(env.PROVIDER_MAX_CONCURRENCY).toBe(20);
+    expect(env.PROVIDER_MAX_QUEUE).toBe(40);
+    expect(env.MODEL_ROUTE_POLICIES_JSON).toEqual([]);
+  });
+
+  it('validates MODEL_ROUTE_POLICIES_JSON and rejects malformed or duplicate policies', () => {
+    const valid = parseEnv({
+      MODEL_ROUTE_POLICIES_JSON: JSON.stringify([
+        {
+          alias: 'modelrelay/standard',
+          candidates: [
+            { providerId: 'openai', modelId: 'gpt-6.2-sol' },
+            { providerId: 'anthropic', modelId: 'claude-sonnet-5-5' },
+          ],
+        },
+      ]),
+    });
+    expect(valid.MODEL_ROUTE_POLICIES_JSON).toHaveLength(1);
+    expect(valid.MODEL_ROUTE_POLICIES_JSON[0]?.alias).toBe('modelrelay/standard');
+
+    expect(() => parseEnv({ MODEL_ROUTE_POLICIES_JSON: '{not-valid-json' })).toThrow(
+      /MODEL_ROUTE_POLICIES_JSON must be valid JSON/,
+    );
+
+    expect(() =>
+      parseEnv({
+        MODEL_ROUTE_POLICIES_JSON: JSON.stringify([
+          {
+            alias: 'dup',
+            candidates: [
+              { providerId: 'openai', modelId: 'gpt-6.2-sol' },
+              { providerId: 'openai', modelId: 'gpt-6.2-sol' },
+            ],
+          },
+        ]),
+      }),
+    ).toThrow(/Duplicate route candidate/);
+
+    expect(() =>
+      parseEnv({
+        RETRY_BASE_DELAY_MS: '5000',
+        RETRY_MAX_DELAY_MS: '1000',
+      }),
+    ).toThrow(/RETRY_MAX_DELAY_MS must be >= RETRY_BASE_DELAY_MS/);
   });
 
   it('treats empty or whitespace-only provider API keys as not configured', () => {

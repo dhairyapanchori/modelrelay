@@ -23,13 +23,22 @@ import {
   type ProviderId,
   type ProviderTokenUsage,
   type ResolvedModel,
+  type ResolvedRoute,
 } from '@modelrelay/providers';
+import { CircuitBreakerManager, InMemoryCircuitBreakerStore } from './circuit-breaker.js';
+import { ProviderConcurrencyLimiter } from './provider-concurrency.js';
+import {
+  ResilientProviderExecutor,
+  type ResilientExecutionMetadata,
+} from './resilient-provider-executor.js';
+import { RetryPolicy } from './retry-policy.js';
 
 export interface GatewayChatExecutionResult {
   response: ChatCompletionResponse;
   providerId: ProviderId;
   targetModel: string;
   usage: ProviderTokenUsage;
+  metadata?: ResilientExecutionMetadata;
 }
 
 export function createDefaultModelResolver(env: EnvConfig): ModelResolver {
@@ -82,21 +91,60 @@ export function createDefaultModelResolver(env: EnvConfig): ModelResolver {
     });
   }
 
+  for (const policy of env.MODEL_ROUTE_POLICIES_JSON) {
+    resolver.registerRoutePolicy({
+      alias: policy.alias,
+      candidates: policy.candidates.map((c) => ({
+        providerId: c.providerId,
+        targetModel: c.modelId,
+      })),
+      ownedBy: 'modelrelay',
+      created: createdTimestamp,
+    });
+  }
+
   return resolver;
 }
 
-export class GatewayService {
-  constructor(private readonly resolver: ModelResolver) {}
+function createDefaultExecutor(): ResilientProviderExecutor {
+  const cb = new CircuitBreakerManager(new InMemoryCircuitBreakerStore(), {
+    failureThreshold: 5,
+    failureWindowMs: 30000,
+    openMs: 30000,
+    halfOpenMaxCalls: 1,
+  });
+  const limiter = new ProviderConcurrencyLimiter({
+    maxConcurrency: 20,
+    maxQueue: 40,
+    queueTimeoutMs: 1000,
+  });
+  const retry = new RetryPolicy({
+    maxAttempts: 1,
+    baseDelayMs: 250,
+    maxDelayMs: 3000,
+  });
+  return new ResilientProviderExecutor(cb, limiter, retry, { requestTimeoutMs: 60000 });
+}
 
-  public resolveForChat(request: ChatCompletionRequest): ResolvedModel {
+export class GatewayService {
+  private readonly executor: ResilientProviderExecutor;
+
+  constructor(
+    private readonly resolver: ModelResolver,
+    executor?: ResilientProviderExecutor,
+  ) {
+    this.executor = executor ?? createDefaultExecutor();
+  }
+
+  public resolveRouteForChat(request: ChatCompletionRequest): ResolvedRoute {
     if (request.stream) {
       throw new UnsupportedFeatureError(
-        'Streaming responses (stream=true) are not supported in Phase 5; set stream=false or omit it.',
+        'Streaming responses (stream=true) are not supported in Phase 6; set stream=false or omit it.',
       );
     }
 
     try {
-      return this.resolver.resolve(request.model);
+      return this.resolver.resolveRoute(request.model);
     } catch (error) {
       if (error instanceof ModelNotFoundError) {
         throw new UnknownModelError(error.modelAlias);
@@ -106,6 +154,65 @@ export class GatewayService {
       }
       throw error;
     }
+  }
+
+  public resolveForChat(request: ChatCompletionRequest): ResolvedModel {
+    const route = this.resolveRouteForChat(request);
+    const primary = route.candidates[0];
+    if (!primary) {
+      throw new UnknownModelError(request.model);
+    }
+    return {
+      alias: route.alias,
+      targetModel: primary.targetModel,
+      adapter: primary.adapter,
+    };
+  }
+
+  public async executeResilientRoute(
+    route: ResolvedRoute,
+    request: ChatCompletionRequest,
+    signal?: AbortSignal,
+  ): Promise<GatewayChatExecutionResult> {
+    const result = await this.executor.executeRoute({
+      route,
+      request: {
+        messages: request.messages,
+        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+        ...(request.max_tokens !== undefined ? { maxTokens: request.max_tokens } : {}),
+      },
+      ...(signal ? { signal } : {}),
+    });
+
+    const response: ChatCompletionResponse = {
+      id: `chatcmpl_${randomUUID().replace(/-/g, '')}`,
+      object: 'chat.completion',
+      created: Math.floor(Date.now() / 1000),
+      model: route.alias,
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: result.response.content,
+          },
+          finish_reason: result.response.finishReason,
+        },
+      ],
+      usage: {
+        prompt_tokens: result.response.usage.promptTokens,
+        completion_tokens: result.response.usage.completionTokens,
+        total_tokens: result.response.usage.totalTokens,
+      },
+    };
+
+    return {
+      response,
+      providerId: result.metadata.providerId,
+      targetModel: result.metadata.targetModel,
+      usage: result.response.usage,
+      metadata: result.metadata,
+    };
   }
 
   public async executeResolvedChat(
@@ -150,7 +257,10 @@ export class GatewayService {
       };
     } catch (error) {
       if (error instanceof ProviderAdapterError) {
-        throw new ProviderExecutionError(error.message, error.statusCode, error.code);
+        throw new ProviderExecutionError(error.message, error.statusCode, error.code, {
+          retryable: error.retryable,
+          ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
+        });
       }
       throw new ProviderExecutionError('Upstream provider execution failed');
     }
@@ -159,8 +269,8 @@ export class GatewayService {
   public async createChatCompletion(
     request: ChatCompletionRequest,
   ): Promise<ChatCompletionResponse> {
-    const resolved = this.resolveForChat(request);
-    const execution = await this.executeResolvedChat(resolved, request);
+    const route = this.resolveRouteForChat(request);
+    const execution = await this.executeResilientRoute(route, request);
     return execution.response;
   }
 

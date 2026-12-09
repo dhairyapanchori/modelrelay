@@ -5,7 +5,7 @@
 > - **Implemented in Phase 5:** Usage metering (`UsageRecord`), configurable versioned `ModelPricing` catalog, exact `Prisma.Decimal` cost calculation, UTC daily/monthly team budgets, atomic pre-call budget reservation, idempotent settlement/release, and admin usage/budget/pricing endpoints.
 > - **Provider Pricing:** Administrators must configure pricing in `ModelPricing` via `POST /v1/admin/pricing`; ModelRelay never fabricates live provider prices.
 > - **Budget Variance Note:** Pre-call reservations use a conservative UTF-8 byte-length estimate (`TOKEN_ESTIMATOR_CHARS_PER_TOKEN=4`, `TOKEN_ESTIMATOR_MESSAGE_OVERHEAD=4`) plus `BUDGET_RESERVATION_BUFFER_BPS` (default `1500` bps = 15%). Because actual provider usage can differ from estimates, budgets do not guarantee zero overage; actual reported cost is always recorded faithfully on settlement.
-> - **Not Yet Implemented:** Streaming (`stream=true`), retries, circuit breakers, provider failover, and live observability dashboards (Phases 6–8).
+> - **Not Yet Implemented:** Streaming (`stream=true`) and live observability dashboards (Phases 7–8). In future streaming support, failover will never occur once any stream chunk has been emitted to a client.
 
 ## Admin Pricing, Budget, and Usage Endpoints
 
@@ -68,19 +68,44 @@ curl -X PATCH http://localhost:3001/v1/admin/tenants/<tenantId>/budgets \
 
 ## Error Codes
 
-| HTTP Status | Code                                                      | Cause                                                  |
-| ----------- | --------------------------------------------------------- | ------------------------------------------------------ |
-| `400`       | `INVALID_REQUEST`                                         | Validation failure                                     |
-| `400`       | `UNSUPPORTED_FEATURE`                                     | `stream: true` requested                               |
-| `401`       | `UNAUTHORIZED` / `INVALID_API_KEY`                        | Missing, invalid, revoked, or expired API key          |
-| `401`       | `ADMIN_UNAUTHORIZED`                                      | Missing or invalid `x-admin-secret`                    |
-| `402`       | `BUDGET_EXCEEDED`                                         | Daily or monthly tenant budget limit would be exceeded |
-| `403`       | `TENANT_SUSPENDED`                                        | Tenant account is suspended                            |
-| `404`       | `NOT_FOUND` / `MODEL_NOT_FOUND`                           | Unknown route, resource, or model alias                |
-| `409`       | `CONFLICT`                                                | Duplicate tenant slug or pricing version               |
-| `429`       | `RATE_LIMIT_EXCEEDED` / `PROVIDER_RATE_LIMITED`           | Rate limit exceeded                                    |
-| `502`       | `PROVIDER_AUTH_ERROR` / `PROVIDER_ERROR`                  | Upstream provider error                                |
-| `503`       | `MODEL_PRICING_NOT_CONFIGURED`                            | Budgeted request has no active `ModelPricing` row      |
-| `503`       | `BUDGET_RESERVATION_FAILED`                               | Atomic DB reservation failed (fail-closed)             |
-| `503`       | `ADMIN_NOT_CONFIGURED` / `RATE_LIMIT_SERVICE_UNAVAILABLE` | Admin secret or Redis unavailable                      |
-| `504`       | `PROVIDER_TIMEOUT`                                        | Upstream provider timeout                              |
+| HTTP Status | Code                                                      | Cause                                                                       |
+| ----------- | --------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `400`       | `INVALID_REQUEST`                                         | Validation failure                                                          |
+| `400`       | `UNSUPPORTED_FEATURE`                                     | `stream: true` requested                                                    |
+| `401`       | `UNAUTHORIZED` / `INVALID_API_KEY`                        | Missing, invalid, revoked, or expired API key                               |
+| `401`       | `ADMIN_UNAUTHORIZED`                                      | Missing or invalid `x-admin-secret`                                         |
+| `402`       | `BUDGET_EXCEEDED`                                         | Daily or monthly tenant budget limit would be exceeded                      |
+| `403`       | `TENANT_SUSPENDED`                                        | Tenant account is suspended                                                 |
+| `404`       | `NOT_FOUND` / `MODEL_NOT_FOUND`                           | Unknown route, resource, or model alias                                     |
+| `409`       | `CONFLICT`                                                | Duplicate tenant slug or pricing version                                    |
+| `429`       | `RATE_LIMIT_EXCEEDED` / `PROVIDER_RATE_LIMITED`           | Rate limit exceeded                                                         |
+| `502`       | `PROVIDER_AUTH_ERROR` / `PROVIDER_ERROR`                  | Upstream provider error (never retried or failed over)                      |
+| `503`       | `PROVIDER_CIRCUIT_OPEN` / `ALL_PROVIDERS_UNAVAILABLE`     | Provider circuit breaker open or all route candidates unavailable           |
+| `503`       | `PROVIDER_OVERLOADED`                                     | Per-process provider concurrency queue saturated or timed out               |
+| `503`       | `RESILIENCE_STATE_UNAVAILABLE`                            | Redis circuit-breaker state store unavailable (fail-closed)                 |
+| `503`       | `MODEL_PRICING_NOT_CONFIGURED`                            | Budgeted request has no active `ModelPricing` row for an eligible candidate |
+| `503`       | `BUDGET_RESERVATION_FAILED`                               | Atomic DB reservation failed (fail-closed)                                  |
+| `503`       | `ADMIN_NOT_CONFIGURED` / `RATE_LIMIT_SERVICE_UNAVAILABLE` | Admin secret or Redis unavailable                                           |
+| `504`       | `PROVIDER_TIMEOUT` / `GATEWAY_REQUEST_TIMEOUT`            | Upstream provider timeout or overall gateway request deadline exceeded      |
+
+---
+
+## Logical Fallback Routes (`MODEL_ROUTE_POLICIES_JSON`)
+
+Configure ordered fallback policies via `MODEL_ROUTE_POLICIES_JSON` (max 3 candidates per route, no custom URLs or secrets):
+
+```json
+[
+  {
+    "alias": "modelrelay/standard",
+    "candidates": [
+      { "providerId": "openai", "modelId": "gpt-6.2-sol" },
+      { "providerId": "anthropic", "modelId": "claude-sonnet-5-5" }
+    ]
+  }
+]
+```
+
+- Retries (`RETRY_MAX_ATTEMPTS_PER_PROVIDER=2`, `RETRY_BASE_DELAY_MS=250`, `RETRY_MAX_DELAY_MS=3000`) and fallback apply only to retryable upstream failures (`429` with `Retry-After` support, `5xx`, network, timeout).
+- Under active team budgets, the maximum estimated cost across all eligible route candidates is reserved once before execution, and settlement uses the **actual** selected provider's pricing.
+- If a timeout occurs after a provider accepted a request, upstream charges may still occur; unknown usage is never fabricated as `$0`.

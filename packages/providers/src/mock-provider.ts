@@ -1,9 +1,11 @@
-import type {
-  ProviderAdapter,
-  ProviderChatRequest,
-  ProviderChatResponse,
-  ProviderDescriptor,
-  ProviderModelInfo,
+import {
+  ProviderAdapterError,
+  type ProviderAdapter,
+  type ProviderChatRequest,
+  type ProviderChatResponse,
+  type ProviderDescriptor,
+  type ProviderExecutionOptions,
+  type ProviderModelInfo,
 } from './types.js';
 
 function estimateTokens(text: string): number {
@@ -40,7 +42,22 @@ export class MockProvider implements ProviderAdapter {
     return true;
   }
 
-  public completeChat(request: ProviderChatRequest): Promise<ProviderChatResponse> {
+  public completeChat(
+    request: ProviderChatRequest,
+    options?: ProviderExecutionOptions,
+  ): Promise<ProviderChatResponse> {
+    if (options?.signal?.aborted) {
+      return Promise.reject(
+        new ProviderAdapterError({
+          providerId: 'mock',
+          code: 'PROVIDER_TIMEOUT',
+          message: 'MockProvider request aborted',
+          statusCode: 504,
+          retryable: true,
+        }),
+      );
+    }
+
     const lastUserMessage = [...request.messages].reverse().find((msg) => msg.role === 'user');
     const summaryPrompt = lastUserMessage
       ? lastUserMessage.content.slice(0, 120)

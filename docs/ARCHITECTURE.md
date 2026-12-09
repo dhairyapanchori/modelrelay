@@ -38,17 +38,18 @@ flowchart LR
 - **Web (`apps/web`):** React + TypeScript + Vite operator dashboard. Polls `/health/live` and `/health/ready`, and displays placeholders for future telemetry/billing views.
 - **Admin API (`/v1/admin/*`):** Protected by constant-time `x-admin-secret` authentication (failing closed if `ADMIN_SECRET` is unset or still the dev placeholder). Manages `Tenant` creation/suspension/limits and `ApiKey` issuance/revocation in PostgreSQL via Prisma.
 
-### 2. Data Plane (Phase 5 Metered & Budgeted Gateway)
+### 2. Data Plane (Phase 6 Resilient, Metered & Budgeted Gateway)
 
 - `POST /v1/chat/completions` enforces:
-  `API Key Auth -> Tenant ACTIVE Check -> Redis Rate Limiter -> Zod Validation -> Model Resolution -> Pricing Lookup -> Atomic DB Budget Reservation (Daily + Monthly) -> ProviderAdapter -> Exact Decimal Cost Calculation -> Idempotent Settlement/Release + UsageRecord -> Response`.
+  `API Key Auth -> Tenant ACTIVE Check -> Redis Rate Limiter -> Zod Validation -> Route Resolution -> Multi-Candidate Pricing Check -> Single Atomic DB Budget Reservation (Max Candidate Cost) -> ResilientProviderExecutor (Redis Circuit Breaker + Per-Process Concurrency Limiter + Bounded Retry/Backoff + Ordered Fallback under Global Deadline) -> Exact Decimal Cost Calculation (Selected Provider Pricing) -> Idempotent Settlement/Release + UsageRecord -> Response`.
 - Pre-call reservations fail closed (`503 MODEL_PRICING_NOT_CONFIGURED` or `402 BUDGET_EXCEEDED`) before invoking any upstream provider.
-- Streaming (`stream=true`), retries, circuit breakers, and provider failover are deferred to Phases 6–8.
+- Graceful shutdown (`PROVIDER_SHUTDOWN_GRACE_MS`) stops accepting new provider work, rejects queued waiters, lets active calls finish within grace, and aborts remaining `AbortSignal`s before closing Fastify, Prisma, and Redis.
+- Streaming (`stream=true`) and observability dashboards are deferred to Phases 7–8.
 
 ### 3. State Plane
 
-- **PostgreSQL (via Prisma):** Durable system of record for `Tenant` (including `dailyBudgetUsd` / `monthlyBudgetUsd`), `ApiKey`, `ModelPricing` (versioned, partial unique index for one active row per `(providerId, modelId)`), `BudgetPeriod` (UTC daily/monthly counters updated via conditional SQL), `BudgetReservation`, and `UsageRecord`.
-- **Redis (`ioredis`):** Atomic Lua-script fixed-window rate-limit counters (`modelrelay:ratelimit:v1:tenant:<id>:<window>` and `modelrelay:ratelimit:v1:key:<id>:<window>`). Fails closed (`503`) when Redis is unavailable.
+- **PostgreSQL (via Prisma):** Durable system of record for `Tenant` (including `dailyBudgetUsd` / `monthlyBudgetUsd`), `ApiKey`, `ModelPricing` (versioned, partial unique index for one active row per `(providerId, modelId)`), `BudgetPeriod`, `BudgetReservation`, and `UsageRecord`.
+- **Redis (`ioredis`):** Atomic Lua-script fixed-window rate-limit counters (`modelrelay:ratelimit:v1:*`) and provider-scoped circuit breaker state (`modelrelay:circuit:v1:<providerId>`). Both fail closed (`503`) when Redis is unavailable. Concurrency limits (`PROVIDER_MAX_CONCURRENCY`) are per-API-process, not global multi-region limits.
 
 ### 4. Provider Abstraction Boundary (`packages/providers`)
 

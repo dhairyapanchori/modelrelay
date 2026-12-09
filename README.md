@@ -2,7 +2,7 @@
 
 **Multi-Provider LLM Gateway & Reliability Platform**
 
-> **Current Status:** Phase 5 — Usage Metering, Cost Accounting, and Transactional Team Budgets (streaming, retries, circuit breakers, and provider failover arrive in later phases).
+> **Current Status:** Phase 6 — Reliability Engineering and Fault Tolerance (provider-scoped Redis circuit breakers, bounded exponential-backoff retries with `Retry-After`, ordered fallback routes, per-process provider concurrency limits, global request deadline, and graceful shutdown; observability dashboards and streaming arrive in Phases 7–8).
 
 ## Repository Structure
 

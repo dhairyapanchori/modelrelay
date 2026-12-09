@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const PLACEHOLDER_ADMIN_SECRET = 'replace-with-a-secure-random-secret-min-32-chars';
+export const MAX_ROUTE_CANDIDATES = 3;
 
 const optionalNonEmptyString = z.preprocess((val) => {
   if (typeof val === 'string' && val.trim() === '') {
@@ -8,6 +9,74 @@ const optionalNonEmptyString = z.preprocess((val) => {
   }
   return val;
 }, z.string().trim().min(1).optional());
+
+export const routeCandidateSchema = z.object({
+  providerId: z.enum(['openai', 'anthropic', 'mock']),
+  modelId: z.string().trim().min(1).max(128),
+});
+export type RouteCandidateConfig = z.infer<typeof routeCandidateSchema>;
+
+export const routePolicySchema = z
+  .object({
+    alias: z.string().trim().min(1).max(128),
+    candidates: z.array(routeCandidateSchema).min(1).max(MAX_ROUTE_CANDIDATES),
+  })
+  .superRefine((policy, ctx) => {
+    const seen = new Set<string>();
+    for (const [idx, candidate] of policy.candidates.entries()) {
+      const key = `${candidate.providerId}:${candidate.modelId}`;
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['candidates', idx],
+          message: `Duplicate route candidate ${key} in policy "${policy.alias}"`,
+        });
+      }
+      seen.add(key);
+    }
+  });
+export type RoutePolicyConfig = z.infer<typeof routePolicySchema>;
+
+export const routePoliciesArraySchema = z.array(routePolicySchema).superRefine((policies, ctx) => {
+  const aliases = new Set<string>();
+  for (const [idx, policy] of policies.entries()) {
+    if (aliases.has(policy.alias)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [idx, 'alias'],
+        message: `Duplicate route policy alias "${policy.alias}"`,
+      });
+    }
+    aliases.add(policy.alias);
+  }
+});
+
+const routePoliciesJsonSchema = z.preprocess(
+  (val) => {
+    if (val === undefined || (typeof val === 'string' && val.trim() === '')) {
+      return [];
+    }
+    if (typeof val === 'string') {
+      try {
+        return JSON.parse(val) as unknown;
+      } catch {
+        return '__INVALID_JSON__';
+      }
+    }
+    return val;
+  },
+  z
+    .union([routePoliciesArraySchema, z.literal('__INVALID_JSON__')])
+    .superRefine((val, ctx) => {
+      if (val === '__INVALID_JSON__') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'MODEL_ROUTE_POLICIES_JSON must be valid JSON',
+        });
+      }
+    })
+    .transform((val): RoutePolicyConfig[] => (val === '__INVALID_JSON__' ? [] : val)),
+);
 
 export const nodeEnvSchema = z.enum(['development', 'test', 'production']);
 export const logLevelSchema = z.enum([
@@ -69,8 +138,34 @@ export const envSchema = z
     TOKEN_ESTIMATOR_MESSAGE_OVERHEAD: z.coerce.number().int().min(0).max(100).default(4),
     BUDGET_RESERVATION_BUFFER_BPS: z.coerce.number().int().min(0).max(10000).default(1500),
     BUDGET_RESERVATION_TTL_SECONDS: z.coerce.number().int().min(30).max(86400).default(1200),
+
+    // Phase 6: Resilience, Retries, Circuit Breakers, Concurrency & Route Policies
+    RETRY_MAX_ATTEMPTS_PER_PROVIDER: z.coerce.number().int().min(1).max(10).default(2),
+    RETRY_BASE_DELAY_MS: z.coerce.number().int().min(10).max(30000).default(250),
+    RETRY_MAX_DELAY_MS: z.coerce.number().int().min(10).max(60000).default(3000),
+    GATEWAY_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(60000),
+
+    CIRCUIT_BREAKER_FAILURE_THRESHOLD: z.coerce.number().int().min(1).max(100).default(5),
+    CIRCUIT_BREAKER_FAILURE_WINDOW_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
+    CIRCUIT_BREAKER_OPEN_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
+    CIRCUIT_BREAKER_HALF_OPEN_MAX_CALLS: z.coerce.number().int().min(1).max(10).default(1),
+
+    PROVIDER_MAX_CONCURRENCY: z.coerce.number().int().min(1).max(1000).default(20),
+    PROVIDER_MAX_QUEUE: z.coerce.number().int().min(0).max(5000).default(40),
+    PROVIDER_QUEUE_TIMEOUT_MS: z.coerce.number().int().min(50).max(60000).default(1000),
+    PROVIDER_SHUTDOWN_GRACE_MS: z.coerce.number().int().min(100).max(120000).default(10000),
+
+    MODEL_ROUTE_POLICIES_JSON: routePoliciesJsonSchema.default([]),
   })
   .superRefine((data, ctx) => {
+    if (data.RETRY_MAX_DELAY_MS < data.RETRY_BASE_DELAY_MS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['RETRY_MAX_DELAY_MS'],
+        message: 'RETRY_MAX_DELAY_MS must be >= RETRY_BASE_DELAY_MS',
+      });
+    }
+
     if (data.NODE_ENV === 'production') {
       if (!data.DATABASE_URL) {
         ctx.addIssue({

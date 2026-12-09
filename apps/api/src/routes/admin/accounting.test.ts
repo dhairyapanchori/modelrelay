@@ -14,6 +14,7 @@ import {
   MockProvider,
   ModelResolver,
   OpenAIProvider,
+  ProviderAdapterError,
   ProviderRegistry,
   type ProviderAdapter,
 } from '@modelrelay/providers';
@@ -211,7 +212,16 @@ describe('Admin Pricing, Budgets, Usage & Metered Gateway Integration', () => {
       descriptor: { id: 'openai', displayName: 'OpenAI', capabilities: ['chat'] },
       supportedModels: [{ id: 'gpt-6.2-sol', displayName: 'OpenAI', capabilities: ['chat'] }],
       validateConfig: () => true,
-      completeChat: () => Promise.reject(new Error('boom')),
+      completeChat: () =>
+        Promise.reject(
+          new ProviderAdapterError({
+            providerId: 'openai',
+            code: 'PROVIDER_ERROR',
+            message: 'Upstream failure',
+            statusCode: 502,
+            retryable: false,
+          }),
+        ),
     };
 
     const registry = new ProviderRegistry();

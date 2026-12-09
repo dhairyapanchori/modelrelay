@@ -54,6 +54,10 @@ export interface ProviderDescriptor {
   readonly capabilities: readonly ProviderCapability[];
 }
 
+export interface ProviderExecutionOptions {
+  readonly signal?: AbortSignal;
+}
+
 export interface ProviderAdapter {
   readonly descriptor: ProviderDescriptor;
   readonly supportedModels: readonly ProviderModelInfo[];
@@ -68,7 +72,10 @@ export interface ProviderAdapter {
    * Executes a non-streaming chat completion request and returns a
    * normalized internal response.
    */
-  completeChat(request: ProviderChatRequest): Promise<ProviderChatResponse>;
+  completeChat(
+    request: ProviderChatRequest,
+    options?: ProviderExecutionOptions,
+  ): Promise<ProviderChatResponse>;
 }
 
 /**
@@ -79,6 +86,7 @@ export class ProviderAdapterError extends Error {
   public readonly code: string;
   public readonly statusCode: number;
   public readonly retryable: boolean;
+  public readonly retryAfterMs?: number;
 
   constructor(options: {
     providerId: ProviderId;
@@ -86,6 +94,7 @@ export class ProviderAdapterError extends Error {
     message: string;
     statusCode?: number;
     retryable?: boolean;
+    retryAfterMs?: number;
   }) {
     super(options.message);
     this.name = 'ProviderAdapterError';
@@ -93,5 +102,8 @@ export class ProviderAdapterError extends Error {
     this.code = options.code;
     this.statusCode = options.statusCode ?? 502;
     this.retryable = options.retryable ?? false;
+    if (options.retryAfterMs !== undefined) {
+      this.retryAfterMs = options.retryAfterMs;
+    }
   }
 }

@@ -1,10 +1,12 @@
 import OpenAI from 'openai';
+import { parseRetryAfterMs, type HeaderBag } from './retry-after.js';
 import {
   ProviderAdapterError,
   type ProviderAdapter,
   type ProviderChatRequest,
   type ProviderChatResponse,
   type ProviderDescriptor,
+  type ProviderExecutionOptions,
   type ProviderModelInfo,
 } from './types.js';
 
@@ -41,7 +43,10 @@ export interface OpenAIResponsesResult {
 
 export interface OpenAIClientLike {
   responses: {
-    create(params: OpenAIResponsesCreateParams): Promise<OpenAIResponsesResult>;
+    create(
+      params: OpenAIResponsesCreateParams,
+      options?: { signal?: AbortSignal },
+    ): Promise<OpenAIResponsesResult>;
   };
 }
 
@@ -72,16 +77,22 @@ function normalizeOpenAIError(error: unknown): ProviderAdapterError {
   }
 
   if (error instanceof OpenAI.RateLimitError) {
+    const retryAfterMs = parseRetryAfterMs(error.headers as HeaderBag | undefined);
     return new ProviderAdapterError({
       providerId: 'openai',
       code: 'PROVIDER_RATE_LIMITED',
       message: 'OpenAI rate limit exceeded',
       statusCode: 429,
       retryable: true,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     });
   }
 
-  if (error instanceof OpenAI.APIConnectionTimeoutError) {
+  if (
+    error instanceof OpenAI.APIConnectionTimeoutError ||
+    error instanceof OpenAI.APIUserAbortError ||
+    (error instanceof Error && error.name === 'AbortError')
+  ) {
     return new ProviderAdapterError({
       providerId: 'openai',
       code: 'PROVIDER_TIMEOUT',
@@ -116,23 +127,27 @@ function normalizeOpenAIError(error: unknown): ProviderAdapterError {
   }
 
   if (error instanceof OpenAI.InternalServerError) {
+    const retryAfterMs = parseRetryAfterMs(error.headers as HeaderBag | undefined);
     return new ProviderAdapterError({
       providerId: 'openai',
       code: 'PROVIDER_UNAVAILABLE',
       message: 'OpenAI upstream service encountered an error',
       statusCode: 502,
       retryable: true,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     });
   }
 
   if (error instanceof OpenAI.APIError) {
     const status = typeof error.status === 'number' ? error.status : 502;
+    const retryAfterMs = parseRetryAfterMs(error.headers as HeaderBag | undefined);
     return new ProviderAdapterError({
       providerId: 'openai',
       code: status >= 500 ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_REQUEST_REJECTED',
       message: 'OpenAI upstream request failed',
       statusCode: status >= 500 ? 502 : 400,
       retryable: status >= 500,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     });
   }
 
@@ -188,7 +203,10 @@ export class OpenAIProvider implements ProviderAdapter {
     return typeof config['apiKey'] === 'string' && config['apiKey'].trim().length > 0;
   }
 
-  public async completeChat(request: ProviderChatRequest): Promise<ProviderChatResponse> {
+  public async completeChat(
+    request: ProviderChatRequest,
+    options?: ProviderExecutionOptions,
+  ): Promise<ProviderChatResponse> {
     const systemParts: string[] = [];
     const input: OpenAIResponseInputItem[] = [];
 
@@ -217,7 +235,10 @@ export class OpenAIProvider implements ProviderAdapter {
     };
 
     try {
-      const response = await this.client.responses.create(params);
+      const response = await this.client.responses.create(
+        params,
+        options?.signal ? { signal: options.signal } : undefined,
+      );
       const promptTokens = response.usage?.input_tokens ?? 0;
       const completionTokens = response.usage?.output_tokens ?? 0;
       const totalTokens = response.usage?.total_tokens ?? promptTokens + completionTokens;

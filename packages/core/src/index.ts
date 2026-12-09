@@ -54,8 +54,50 @@ export class UnknownProviderError extends AppError {
 }
 
 export class ProviderExecutionError extends AppError {
-  constructor(message: string, statusCode = 502, code = 'PROVIDER_ERROR') {
+  public readonly retryable: boolean;
+  public readonly retryAfterMs?: number;
+
+  constructor(
+    message: string,
+    statusCode = 502,
+    code = 'PROVIDER_ERROR',
+    options?: { retryable?: boolean; retryAfterMs?: number },
+  ) {
     super(code, message, statusCode);
+    this.retryable = options?.retryable ?? false;
+    if (options?.retryAfterMs !== undefined) {
+      this.retryAfterMs = options.retryAfterMs;
+    }
+  }
+}
+
+export class ProviderCircuitOpenError extends AppError {
+  constructor(providerId: string) {
+    super('PROVIDER_CIRCUIT_OPEN', `Provider "${providerId}" circuit breaker is open`, 503);
+  }
+}
+
+export class AllProvidersUnavailableError extends AppError {
+  constructor(message = 'All configured provider candidates are unavailable') {
+    super('ALL_PROVIDERS_UNAVAILABLE', message, 503);
+  }
+}
+
+export class ProviderOverloadedError extends AppError {
+  constructor(providerId: string) {
+    super('PROVIDER_OVERLOADED', `Provider "${providerId}" concurrency queue is saturated`, 503);
+  }
+}
+
+export class ResilienceStateUnavailableError extends AppError {
+  constructor(message = 'Provider resilience state store is temporarily unavailable') {
+    super('RESILIENCE_STATE_UNAVAILABLE', message, 503);
+  }
+}
+
+export class GatewayRequestTimeoutError extends AppError {
+  constructor(message = 'Gateway request deadline exceeded') {
+    super('GATEWAY_REQUEST_TIMEOUT', message, 504);
   }
 }
 

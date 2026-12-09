@@ -1,11 +1,13 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { DEFAULT_PROVIDER_MAX_TOKENS, DEFAULT_PROVIDER_TIMEOUT_MS } from './openai-provider.js';
+import { parseRetryAfterMs, type HeaderBag } from './retry-after.js';
 import {
   ProviderAdapterError,
   type ProviderAdapter,
   type ProviderChatRequest,
   type ProviderChatResponse,
   type ProviderDescriptor,
+  type ProviderExecutionOptions,
   type ProviderModelInfo,
 } from './types.js';
 
@@ -41,7 +43,10 @@ export interface AnthropicMessagesResult {
 
 export interface AnthropicClientLike {
   messages: {
-    create(params: AnthropicMessagesCreateParams): Promise<AnthropicMessagesResult>;
+    create(
+      params: AnthropicMessagesCreateParams,
+      options?: { signal?: AbortSignal },
+    ): Promise<AnthropicMessagesResult>;
   };
 }
 
@@ -72,19 +77,23 @@ function normalizeAnthropicError(error: unknown): ProviderAdapterError {
   }
 
   if (error instanceof Anthropic.RateLimitError) {
+    const retryAfterMs = parseRetryAfterMs(error.headers as HeaderBag | undefined);
     return new ProviderAdapterError({
       providerId: 'anthropic',
       code: 'PROVIDER_RATE_LIMITED',
       message: 'Anthropic rate limit exceeded',
       statusCode: 429,
       retryable: true,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     });
   }
 
   if (
     error instanceof Anthropic.APIConnectionTimeoutError ||
     error instanceof Anthropic.RequestTimeoutError ||
-    error instanceof Anthropic.GatewayTimeoutError
+    error instanceof Anthropic.GatewayTimeoutError ||
+    error instanceof Anthropic.APIUserAbortError ||
+    (error instanceof Error && error.name === 'AbortError')
   ) {
     return new ProviderAdapterError({
       providerId: 'anthropic',
@@ -124,23 +133,27 @@ function normalizeAnthropicError(error: unknown): ProviderAdapterError {
     error instanceof Anthropic.OverloadedError ||
     error instanceof Anthropic.ServiceUnavailableError
   ) {
+    const retryAfterMs = parseRetryAfterMs(error.headers as HeaderBag | undefined);
     return new ProviderAdapterError({
       providerId: 'anthropic',
       code: 'PROVIDER_UNAVAILABLE',
       message: 'Anthropic upstream service encountered an error',
       statusCode: 502,
       retryable: true,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     });
   }
 
   if (error instanceof Anthropic.APIError) {
     const status = typeof error.status === 'number' ? error.status : 502;
+    const retryAfterMs = parseRetryAfterMs(error.headers as HeaderBag | undefined);
     return new ProviderAdapterError({
       providerId: 'anthropic',
       code: status >= 500 ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_REQUEST_REJECTED',
       message: 'Anthropic upstream request failed',
       statusCode: status >= 500 ? 502 : 400,
       retryable: status >= 500,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     });
   }
 
@@ -196,7 +209,10 @@ export class AnthropicProvider implements ProviderAdapter {
     return typeof config['apiKey'] === 'string' && config['apiKey'].trim().length > 0;
   }
 
-  public async completeChat(request: ProviderChatRequest): Promise<ProviderChatResponse> {
+  public async completeChat(
+    request: ProviderChatRequest,
+    options?: ProviderExecutionOptions,
+  ): Promise<ProviderChatResponse> {
     const systemParts: string[] = [];
     const messages: AnthropicMessageInput[] = [];
 
@@ -225,7 +241,10 @@ export class AnthropicProvider implements ProviderAdapter {
     };
 
     try {
-      const response = await this.client.messages.create(params);
+      const response = await this.client.messages.create(
+        params,
+        options?.signal ? { signal: options.signal } : undefined,
+      );
       const text = response.content
         .filter((block): block is { type: 'text'; text: string } => {
           return block.type === 'text' && typeof block.text === 'string';

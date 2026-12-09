@@ -22,13 +22,22 @@ import { v1ChatRoutes } from './routes/v1/chat.js';
 import { v1ModelsRoutes } from './routes/v1/models.js';
 import { ApiKeyService } from './services/api-keys.js';
 import { BudgetReservationService } from './services/budget-reservations.js';
+import {
+  CircuitBreakerManager,
+  InMemoryCircuitBreakerStore,
+  RedisCircuitBreakerStore,
+  type CircuitBreakerStore,
+} from './services/circuit-breaker.js';
 import { createDefaultModelResolver, GatewayService } from './services/gateway.js';
 import {
   PricingService,
   PrismaPricingRepository,
   type PricingRepository,
 } from './services/pricing.js';
+import { ProviderConcurrencyLimiter } from './services/provider-concurrency.js';
 import { RedisRateLimiter, type RateLimiter } from './services/rate-limiter.js';
+import { ResilientProviderExecutor } from './services/resilient-provider-executor.js';
+import { RetryPolicy } from './services/retry-policy.js';
 import { TenantService } from './services/tenants.js';
 import { Utf8TokenEstimator } from './services/token-estimator.js';
 import { UsageAccountingService } from './services/usage-accounting.js';
@@ -42,12 +51,13 @@ export interface BuildAppOptions {
   pricingRepository?: PricingRepository;
   accountingRepository?: AccountingRepository;
   rateLimiter?: RateLimiter;
+  circuitBreakerStore?: CircuitBreakerStore;
+  concurrencyLimiter?: ProviderConcurrencyLimiter;
   enableLogging?: boolean;
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
   const { env, dependencies, enableLogging = true } = options;
-  const gateway = options.gateway ?? new GatewayService(createDefaultModelResolver(env));
 
   const authRepository =
     options.authRepository ??
@@ -62,6 +72,39 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   if (!rateLimiter) {
     throw new Error('BuildAppOptions requires dependencies.redis or rateLimiter');
   }
+
+  const circuitBreakerStore =
+    options.circuitBreakerStore ??
+    (dependencies.redis
+      ? new RedisCircuitBreakerStore(dependencies.redis)
+      : new InMemoryCircuitBreakerStore());
+
+  const circuitBreaker = new CircuitBreakerManager(circuitBreakerStore, {
+    failureThreshold: env.CIRCUIT_BREAKER_FAILURE_THRESHOLD,
+    failureWindowMs: env.CIRCUIT_BREAKER_FAILURE_WINDOW_MS,
+    openMs: env.CIRCUIT_BREAKER_OPEN_MS,
+    halfOpenMaxCalls: env.CIRCUIT_BREAKER_HALF_OPEN_MAX_CALLS,
+  });
+
+  const concurrencyLimiter =
+    options.concurrencyLimiter ??
+    new ProviderConcurrencyLimiter({
+      maxConcurrency: env.PROVIDER_MAX_CONCURRENCY,
+      maxQueue: env.PROVIDER_MAX_QUEUE,
+      queueTimeoutMs: env.PROVIDER_QUEUE_TIMEOUT_MS,
+    });
+
+  const retryPolicy = new RetryPolicy({
+    maxAttempts: env.RETRY_MAX_ATTEMPTS_PER_PROVIDER,
+    baseDelayMs: env.RETRY_BASE_DELAY_MS,
+    maxDelayMs: env.RETRY_MAX_DELAY_MS,
+  });
+
+  const executor = new ResilientProviderExecutor(circuitBreaker, concurrencyLimiter, retryPolicy, {
+    requestTimeoutMs: env.GATEWAY_REQUEST_TIMEOUT_MS,
+  });
+
+  const gateway = options.gateway ?? new GatewayService(createDefaultModelResolver(env), executor);
 
   const pricingRepository =
     options.pricingRepository ??
@@ -116,6 +159,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   app.addHook('onSend', async (request, reply, payload) => {
     void reply.header('x-request-id', request.id);
     return payload;
+  });
+
+  app.addHook('onClose', async () => {
+    await concurrencyLimiter.shutdown(env.PROVIDER_SHUTDOWN_GRACE_MS);
   });
 
   await app.register(cors, {
