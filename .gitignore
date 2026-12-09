@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Build outputs
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Logs & Runtime
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Database & Local State
+*.db
+*.sqlite
+*.sqlite3
+postgres-data/
+redis-data/
+
+# Testing & Coverage
+coverage/
+.vitest/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
