@@ -83,7 +83,7 @@ jobs:
           severity: CRITICAL,HIGH
 
       - name: Scan Web image with Trivy
-        uses: aquasecurity/trivy-action@6c175e9c4083a92bbca2d97a5 # 0.30.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: modelrelay-web:ci
           format: table
@@ -107,7 +107,7 @@ jobs:
         run: pnpm dlx @cyclonedx/cyclonedx-npm@2.0.0 --output-file sbom.cdx.json
 
       - name: Upload SBOM artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b573b0f70b51a0a653273af48 # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: modelrelay-sbom
           path: sbom.cdx.json
