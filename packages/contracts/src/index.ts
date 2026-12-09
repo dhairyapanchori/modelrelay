@@ -324,6 +324,10 @@ export const usageRecordItemSchema = z.object({
   requestId: z.string(),
   providerId: z.string(),
   modelId: z.string(),
+  requestedModelAlias: z.string().nullable().optional(),
+  attemptCount: z.number().int().positive().optional(),
+  fallbackUsed: z.boolean().optional(),
+  traceId: z.string().nullable().optional(),
   inputTokens: z.number().int().nonnegative().nullable(),
   outputTokens: z.number().int().nonnegative().nullable(),
   totalTokens: z.number().int().nonnegative().nullable(),
@@ -377,3 +381,164 @@ export const usageSummaryResponseSchema = z.object({
   modelBreakdown: z.array(usageSummaryBreakdownItemSchema),
 });
 export type UsageSummaryResponse = z.infer<typeof usageSummaryResponseSchema>;
+
+// Phase 7: Admin Observability & Dashboard Contracts
+export const observabilityRangeSchema = z.enum(['24h', '7d', '30d']).default('24h');
+export type ObservabilityRange = z.infer<typeof observabilityRangeSchema>;
+
+export const observabilityRangeQuerySchema = z.object({
+  range: observabilityRangeSchema,
+});
+export type ObservabilityRangeQuery = z.infer<typeof observabilityRangeQuerySchema>;
+
+export const providerBreakdownSummarySchema = z.object({
+  providerId: z.string(),
+  modelId: z.string(),
+  requests: z.number().int().nonnegative(),
+  errors: z.number().int().nonnegative(),
+  successRate: z.number().min(0).max(100),
+  avgLatencyMs: z.number().nonnegative(),
+  p50LatencyMs: z.number().nonnegative(),
+  p95LatencyMs: z.number().nonnegative(),
+  knownSpendUsd: z.string(),
+  reportedInputTokens: z.number().int().nonnegative(),
+  reportedOutputTokens: z.number().int().nonnegative(),
+  fallbackCount: z.number().int().nonnegative(),
+});
+export type ProviderBreakdownSummary = z.infer<typeof providerBreakdownSummarySchema>;
+
+export const teamBreakdownSummarySchema = z.object({
+  tenantId: z.string(),
+  tenantName: z.string(),
+  tenantSlug: z.string(),
+  status: tenantStatusSchema,
+  requests: z.number().int().nonnegative(),
+  successfulRequests: z.number().int().nonnegative(),
+  failedRequests: z.number().int().nonnegative(),
+  reportedTokens: z.number().int().nonnegative(),
+  estimatedTokens: z.number().int().nonnegative(),
+  knownSpendUsd: z.string(),
+  unknownCostRequests: z.number().int().nonnegative(),
+  dailyBudgetUsd: z.string().nullable(),
+  monthlyBudgetUsd: z.string().nullable(),
+});
+export type TeamBreakdownSummary = z.infer<typeof teamBreakdownSummarySchema>;
+
+export const observabilityOverviewSchema = z.object({
+  range: observabilityRangeSchema,
+  periodStart: z.string().datetime(),
+  periodEnd: z.string().datetime(),
+  totalRequests: z.number().int().nonnegative(),
+  successfulRequests: z.number().int().nonnegative(),
+  failedRequests: z.number().int().nonnegative(),
+  successRate: z.number().min(0).max(100),
+  errorRate: z.number().min(0).max(100),
+  fallbackCount: z.number().int().nonnegative(),
+  fallbackRate: z.number().min(0).max(100),
+  reportedInputTokens: z.number().int().nonnegative(),
+  reportedOutputTokens: z.number().int().nonnegative(),
+  estimatedTokens: z.number().int().nonnegative(),
+  knownTotalCostUsd: z.string(),
+  unknownCostRequests: z.number().int().nonnegative(),
+  avgLatencyMs: z.number().nonnegative(),
+  p50LatencyMs: z.number().nonnegative(),
+  p95LatencyMs: z.number().nonnegative(),
+  activeTenants: z.number().int().nonnegative(),
+  configuredProviders: z.array(z.string()),
+  providerBreakdown: z.array(providerBreakdownSummarySchema),
+  teamBreakdown: z.array(teamBreakdownSummarySchema),
+});
+export type ObservabilityOverview = z.infer<typeof observabilityOverviewSchema>;
+
+export const observabilityTimeseriesPointSchema = z.object({
+  bucketStart: z.string().datetime(),
+  requestCount: z.number().int().nonnegative(),
+  successfulRequests: z.number().int().nonnegative(),
+  failedRequests: z.number().int().nonnegative(),
+  errorRate: z.number().min(0).max(100),
+  avgLatencyMs: z.number().nonnegative(),
+  p95LatencyMs: z.number().nonnegative(),
+  fallbackCount: z.number().int().nonnegative(),
+  knownCostUsd: z.string(),
+  reportedTokens: z.number().int().nonnegative(),
+});
+export type ObservabilityTimeseriesPoint = z.infer<typeof observabilityTimeseriesPointSchema>;
+
+export const observabilityTimeseriesResponseSchema = z.object({
+  range: observabilityRangeSchema,
+  bucketInterval: z.enum(['hour', 'day']),
+  points: z.array(observabilityTimeseriesPointSchema),
+});
+export type ObservabilityTimeseriesResponse = z.infer<typeof observabilityTimeseriesResponseSchema>;
+
+export const circuitStateOutputSchema = z.enum(['CLOSED', 'OPEN', 'HALF_OPEN', 'UNKNOWN']);
+
+export const observabilityProviderStatusSchema = z.object({
+  providerId: z.string(),
+  configured: z.boolean(),
+  circuitState: circuitStateOutputSchema,
+  activeRequests: z.number().int().nonnegative(),
+  queuedRequests: z.number().int().nonnegative(),
+  configuredConcurrency: z.number().int().nonnegative(),
+  requestCount: z.number().int().nonnegative(),
+  errorCount: z.number().int().nonnegative(),
+  successRate: z.number().min(0).max(100),
+  avgLatencyMs: z.number().nonnegative(),
+  p95LatencyMs: z.number().nonnegative(),
+  retryCount: z.number().int().nonnegative(),
+  fallbackCount: z.number().int().nonnegative(),
+});
+export type ObservabilityProviderStatus = z.infer<typeof observabilityProviderStatusSchema>;
+
+export const observabilityProvidersResponseSchema = z.object({
+  providers: z.array(observabilityProviderStatusSchema),
+});
+export type ObservabilityProvidersResponse = z.infer<typeof observabilityProvidersResponseSchema>;
+
+export const observabilityRequestsQuerySchema = z.object({
+  range: observabilityRangeSchema.optional(),
+  tenantId: z.string().trim().min(1).optional(),
+  provider: z.string().trim().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+  status: usageStatusSchema.optional(),
+  fallbackUsed: z.preprocess((val) => {
+    if (val === 'true') return true;
+    if (val === 'false') return false;
+    return val;
+  }, z.boolean().optional()),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+export type ObservabilityRequestsQuery = z.infer<typeof observabilityRequestsQuerySchema>;
+
+export const observabilityRequestItemSchema = z.object({
+  requestId: z.string(),
+  tenantId: z.string(),
+  tenantName: z.string(),
+  tenantSlug: z.string(),
+  requestedModelAlias: z.string().nullable(),
+  providerId: z.string(),
+  modelId: z.string(),
+  attemptCount: z.number().int().positive(),
+  fallbackUsed: z.boolean(),
+  inputTokens: z.number().int().nonnegative().nullable(),
+  outputTokens: z.number().int().nonnegative().nullable(),
+  usageSource: usageSourceSchema,
+  costAmount: z.string().nullable(),
+  latencyMs: z.number().int().nonnegative(),
+  status: usageStatusSchema,
+  errorCode: z.string().nullable(),
+  traceId: z.string().nullable(),
+  createdAt: z.string().datetime(),
+});
+export type ObservabilityRequestItem = z.infer<typeof observabilityRequestItemSchema>;
+
+export const observabilityRequestsResponseSchema = z.object({
+  data: z.array(observabilityRequestItemSchema),
+  pagination: z.object({
+    page: z.number().int().positive(),
+    pageSize: z.number().int().positive(),
+    total: z.number().int().nonnegative(),
+  }),
+});
+export type ObservabilityRequestsResponse = z.infer<typeof observabilityRequestsResponseSchema>;

@@ -65,4 +65,5 @@ flowchart LR
 ### 6. Infrastructure
 
 - **Docker Compose (`docker-compose.yml`):** Orchestrates `postgres`, `redis`, `api`, and `web` on a dedicated bridge network (`modelrelay-net`) with health checks and named volumes (`postgres_data`, `redis_data`).
-- **CI (`.github/workflows/ci.yml`):** Runs `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm build`, and `pnpm test` on every push and pull request.
+- **CI (`.github/workflows/ci.yml`):** Runs `pnpm format:check`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, and `pnpm eval` on every push and pull request.
+- **Observability Plane (Phase 7):** OpenTelemetry NodeSDK initializes before Fastify/Prisma/Redis, exporting traces (OTLP HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured) and Prometheus metrics on `127.0.0.1:9464/metrics`. The React Admin Dashboard (`apps/web`) queries authenticated `/v1/admin/observability/*` SQL aggregations and never connects directly to PostgreSQL or Redis.

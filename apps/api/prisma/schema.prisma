@@ -151,9 +151,13 @@ model UsageRecord {
   tenant         Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   apiKeyId       String
   apiKey         ApiKey        @relation(fields: [apiKeyId], references: [id], onDelete: Cascade)
-  providerId     String
-  modelId        String
-  inputTokens    Int?
+  providerId          String
+  modelId             String
+  requestedModelAlias String?
+  attemptCount        Int           @default(1)
+  fallbackUsed        Boolean       @default(false)
+  traceId             String?
+  inputTokens         Int?
   outputTokens   Int?
   totalTokens    Int?
   usageSource    UsageSource

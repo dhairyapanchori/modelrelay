@@ -30,6 +30,13 @@ describe('parseEnv', () => {
     expect(env.PROVIDER_MAX_CONCURRENCY).toBe(20);
     expect(env.PROVIDER_MAX_QUEUE).toBe(40);
     expect(env.MODEL_ROUTE_POLICIES_JSON).toEqual([]);
+    expect(env.OTEL_SERVICE_NAME).toBe('modelrelay-api');
+    expect(env.OTEL_TRACES_ENABLED).toBe(true);
+    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+    expect(env.OTEL_TRACE_SAMPLING_RATIO).toBe(1.0);
+    expect(env.OTEL_METRICS_ENABLED).toBe(true);
+    expect(env.OTEL_METRICS_HOST).toBe('127.0.0.1');
+    expect(env.OTEL_METRICS_PORT).toBe(9464);
   });
 
   it('validates MODEL_ROUTE_POLICIES_JSON and rejects malformed or duplicate policies', () => {

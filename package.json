@@ -16,6 +16,8 @@
     "format:check": "prettier --check .",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
+    "eval": "pnpm --filter @modelrelay/api eval",
+    "benchmark:mock": "pnpm --filter @modelrelay/api benchmark:mock",
     "clean": "pnpm -r clean"
   },
   "devDependencies": {

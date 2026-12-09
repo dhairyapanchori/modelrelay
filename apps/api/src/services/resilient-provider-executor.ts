@@ -13,6 +13,7 @@ import {
   type ProviderId,
   type ResolvedRoute,
 } from '@modelrelay/providers';
+import type { TelemetryService } from '../observability/telemetry.js';
 import type { CircuitBreakerManager } from './circuit-breaker.js';
 import type { ProviderConcurrencyLimiter } from './provider-concurrency.js';
 import type { RetryPolicy } from './retry-policy.js';
@@ -43,6 +44,7 @@ export class ResilientProviderExecutor {
     private readonly retryPolicy: RetryPolicy,
     private readonly config: ResilientExecutorConfig,
     nowFn?: () => number,
+    private readonly telemetry?: TelemetryService,
   ) {
     this.now = nowFn ?? (() => Date.now());
   }
@@ -78,6 +80,7 @@ export class ResilientProviderExecutor {
         }
 
         const permission = await this.circuitBreaker.acquire(candidate.providerId);
+        this.telemetry?.setCircuitState(candidate.providerId, permission.state);
         if (!permission.allowed) {
           skippedOpenCircuits += 1;
           failedProviders.push(candidate.providerId);
@@ -86,20 +89,56 @@ export class ResilientProviderExecutor {
 
         try {
           const retryResult = await this.retryPolicy.execute(
-            async (attemptSignal) => {
+            async (attemptSignal, attemptNumber) => {
               totalAttempts += 1;
+              if (attemptNumber > 1) {
+                this.telemetry?.recordRetry(candidate.providerId, 'retryable_error');
+              }
+              const attemptStart = performance.now();
               const release = await this.concurrencyLimiter.acquire(
                 candidate.providerId,
                 attemptSignal,
               );
               try {
-                return await candidate.adapter.completeChat(
-                  {
-                    ...params.request,
-                    model: candidate.targetModel,
-                  },
-                  { signal: attemptSignal },
+                const runAttempt = () =>
+                  candidate.adapter.completeChat(
+                    {
+                      ...params.request,
+                      model: candidate.targetModel,
+                    },
+                    { signal: attemptSignal },
+                  );
+                const result = this.telemetry
+                  ? await this.telemetry.withSpan(
+                      'provider.attempt',
+                      {
+                        'modelrelay.provider': candidate.providerId,
+                        'modelrelay.model': candidate.targetModel,
+                        'modelrelay.attempt': attemptNumber,
+                      },
+                      runAttempt,
+                    )
+                  : await runAttempt();
+
+                this.telemetry?.recordProviderAttempt(
+                  candidate.providerId,
+                  candidate.targetModel,
+                  'success',
+                  (performance.now() - attemptStart) / 1000,
                 );
+                return result;
+              } catch (attemptErr) {
+                const isTimeout =
+                  attemptErr instanceof GatewayRequestTimeoutError ||
+                  (attemptErr instanceof ProviderAdapterError &&
+                    attemptErr.code === 'PROVIDER_TIMEOUT');
+                this.telemetry?.recordProviderAttempt(
+                  candidate.providerId,
+                  candidate.targetModel,
+                  isTimeout ? 'timeout' : 'error',
+                  (performance.now() - attemptStart) / 1000,
+                );
+                throw attemptErr;
               } finally {
                 release();
               }
@@ -111,6 +150,7 @@ export class ResilientProviderExecutor {
           );
 
           await this.circuitBreaker.recordSuccess(candidate.providerId, permission.isHalfOpenProbe);
+          this.telemetry?.setCircuitState(candidate.providerId, 'CLOSED');
 
           return {
             response: retryResult.value,
@@ -144,11 +184,14 @@ export class ResilientProviderExecutor {
               });
             }
 
-            await this.circuitBreaker.recordFailure(
+            const nextState = await this.circuitBreaker.recordFailure(
               candidate.providerId,
               error,
               permission.isHalfOpenProbe,
             );
+            if (nextState) {
+              this.telemetry?.setCircuitState(candidate.providerId, nextState);
+            }
             lastError = error;
             failedProviders.push(candidate.providerId);
             continue;

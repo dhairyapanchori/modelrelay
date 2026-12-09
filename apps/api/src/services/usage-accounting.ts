@@ -8,7 +8,13 @@ import type {
   UsageSource,
   UsageSummaryResponse,
 } from '@modelrelay/contracts';
-import { AppError, ResourceNotFoundError } from '@modelrelay/core';
+import {
+  AppError,
+  BudgetExceededError,
+  ModelPricingNotConfiguredError,
+  ResourceNotFoundError,
+} from '@modelrelay/core';
+import type { TelemetryService } from '../observability/telemetry.js';
 import type {
   AccountingRepository,
   UsageRecordEntity,
@@ -26,6 +32,10 @@ function toUsageRecordItem(entity: UsageRecordEntity): UsageRecordItem {
     requestId: entity.requestId,
     providerId: entity.providerId,
     modelId: entity.modelId,
+    requestedModelAlias: entity.requestedModelAlias,
+    attemptCount: entity.attemptCount,
+    fallbackUsed: entity.fallbackUsed,
+    traceId: entity.traceId,
     inputTokens: entity.inputTokens,
     outputTokens: entity.outputTokens,
     totalTokens: entity.totalTokens,
@@ -44,6 +54,7 @@ export class UsageAccountingService {
   constructor(
     private readonly repository: AccountingRepository,
     private readonly budgetService: BudgetReservationService,
+    private readonly telemetry?: TelemetryService,
   ) {}
 
   public async executeMeteredChatCompletion(params: {
@@ -55,23 +66,56 @@ export class UsageAccountingService {
   }): Promise<ChatCompletionResponse> {
     const route = params.gateway.resolveRouteForChat(params.request);
     const primaryCandidate = route.candidates[0];
+    const traceId = this.telemetry?.getActiveTraceContext()?.traceId ?? null;
 
-    const prepared = await this.budgetService.prepareAndReserveForRoute({
-      requestId: params.requestId,
-      tenantId: params.tenantId,
-      apiKeyId: params.apiKeyId,
-      candidates: route.candidates,
-      messages: params.request.messages,
-      ...(params.request.max_tokens !== undefined
-        ? { requestedMaxTokens: params.request.max_tokens }
-        : {}),
-    });
+    let prepared;
+    try {
+      prepared = await (this.telemetry
+        ? this.telemetry.withSpan(
+            'budget.reserve',
+            { 'modelrelay.request_id': params.requestId, 'modelrelay.model_alias': route.alias },
+            () =>
+              this.budgetService.prepareAndReserveForRoute({
+                requestId: params.requestId,
+                tenantId: params.tenantId,
+                apiKeyId: params.apiKeyId,
+                candidates: route.candidates,
+                messages: params.request.messages,
+                ...(params.request.max_tokens !== undefined
+                  ? { requestedMaxTokens: params.request.max_tokens }
+                  : {}),
+              }),
+          )
+        : this.budgetService.prepareAndReserveForRoute({
+            requestId: params.requestId,
+            tenantId: params.tenantId,
+            apiKeyId: params.apiKeyId,
+            candidates: route.candidates,
+            messages: params.request.messages,
+            ...(params.request.max_tokens !== undefined
+              ? { requestedMaxTokens: params.request.max_tokens }
+              : {}),
+          }));
+    } catch (error) {
+      if (error instanceof BudgetExceededError) {
+        this.telemetry?.recordBudgetDenial('budget_exceeded');
+      } else if (error instanceof ModelPricingNotConfiguredError) {
+        this.telemetry?.recordBudgetDenial('pricing_missing');
+      }
+      throw error;
+    }
 
     const startedAt = performance.now();
 
     try {
       const execution = await params.gateway.executeResilientRoute(route, params.request);
       const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
+      const attemptCount = execution.metadata?.attempts ?? 1;
+      const fallbackUsed = execution.metadata?.fallbackUsed ?? false;
+
+      if (fallbackUsed && primaryCandidate) {
+        this.telemetry?.recordFallback(primaryCandidate.providerId, execution.providerId);
+      }
 
       const actualPricing =
         prepared.candidatePricing?.get(`${execution.providerId}:${execution.targetModel}`) ??
@@ -112,12 +156,16 @@ export class UsageAccountingService {
         }
       }
 
-      await this.repository.settleReservationAndRecordUsage({
+      const settlePayload = {
         requestId: params.requestId,
         tenantId: params.tenantId,
         apiKeyId: params.apiKeyId,
         providerId: execution.providerId,
         modelId: execution.targetModel,
+        requestedModelAlias: route.alias,
+        attemptCount,
+        fallbackUsed,
+        traceId,
         reservationId: prepared.reservation?.id ?? null,
         pricingId: actualPricing?.id ?? null,
         pricingVersion: actualPricing?.version ?? null,
@@ -128,7 +176,47 @@ export class UsageAccountingService {
         costAmount,
         currency: actualPricing?.currency ?? 'USD',
         latencyMs,
-      });
+      };
+
+      await (this.telemetry
+        ? this.telemetry.withSpan(
+            'usage.settle',
+            { 'modelrelay.request_id': params.requestId, 'modelrelay.usage_source': usageSource },
+            () => this.repository.settleReservationAndRecordUsage(settlePayload),
+          )
+        : this.repository.settleReservationAndRecordUsage(settlePayload));
+
+      const sourceLabel =
+        usageSource === 'REPORTED'
+          ? 'reported'
+          : usageSource === 'ESTIMATED'
+            ? 'estimated'
+            : 'unknown';
+      if (inputTokens !== null) {
+        this.telemetry?.recordTokens(
+          execution.providerId,
+          execution.targetModel,
+          'input',
+          sourceLabel,
+          inputTokens,
+        );
+      }
+      if (outputTokens !== null) {
+        this.telemetry?.recordTokens(
+          execution.providerId,
+          execution.targetModel,
+          'output',
+          sourceLabel,
+          outputTokens,
+        );
+      }
+      if (costAmount !== null) {
+        this.telemetry?.recordKnownCost(
+          execution.providerId,
+          execution.targetModel,
+          Number(costAmount.toFixed(8)),
+        );
+      }
 
       return execution.response;
     } catch (error) {
@@ -141,6 +229,10 @@ export class UsageAccountingService {
         apiKeyId: params.apiKeyId,
         providerId: primaryCandidate?.providerId ?? 'unknown',
         modelId: primaryCandidate?.targetModel ?? params.request.model,
+        requestedModelAlias: route.alias,
+        attemptCount: 1,
+        fallbackUsed: false,
+        traceId,
         reservationId: prepared.reservation?.id ?? null,
         pricingId: prepared.pricing?.id ?? null,
         pricingVersion: prepared.pricing?.version ?? null,

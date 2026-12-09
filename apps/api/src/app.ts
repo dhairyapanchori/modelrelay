@@ -5,6 +5,7 @@ import type { ApiErrorResponse } from '@modelrelay/contracts';
 import { AppError, LOG_REDACT_PATHS, RateLimitExceededError } from '@modelrelay/core';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { ReadinessDependencies } from './infra/dependencies.js';
+import { createNoopTelemetry, type TelemetryService } from './observability/telemetry.js';
 import { createAdminAuthPreHandler } from './plugins/admin-auth.js';
 import { createGatewayAuthPreHandler } from './plugins/api-key-auth.js';
 import {
@@ -14,6 +15,7 @@ import {
 import { PrismaAuthRepository, type AuthRepository } from './repositories/auth-repository.js';
 import { adminApiKeyRoutes } from './routes/admin/api-keys.js';
 import { adminBudgetRoutes } from './routes/admin/budgets.js';
+import { adminObservabilityRoutes } from './routes/admin/observability.js';
 import { adminPricingRoutes } from './routes/admin/pricing.js';
 import { adminTenantRoutes } from './routes/admin/tenants.js';
 import { adminUsageRoutes } from './routes/admin/usage.js';
@@ -29,6 +31,11 @@ import {
   type CircuitBreakerStore,
 } from './services/circuit-breaker.js';
 import { createDefaultModelResolver, GatewayService } from './services/gateway.js';
+import {
+  ObservabilityService,
+  PrismaObservabilityRepository,
+  type ObservabilityRepository,
+} from './services/observability.js';
 import {
   PricingService,
   PrismaPricingRepository,
@@ -50,14 +57,17 @@ export interface BuildAppOptions {
   authRepository?: AuthRepository;
   pricingRepository?: PricingRepository;
   accountingRepository?: AccountingRepository;
+  observabilityRepository?: ObservabilityRepository;
   rateLimiter?: RateLimiter;
   circuitBreakerStore?: CircuitBreakerStore;
   concurrencyLimiter?: ProviderConcurrencyLimiter;
+  telemetry?: TelemetryService;
   enableLogging?: boolean;
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
   const { env, dependencies, enableLogging = true } = options;
+  const telemetry = options.telemetry ?? createNoopTelemetry();
 
   const authRepository =
     options.authRepository ??
@@ -100,9 +110,16 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     maxDelayMs: env.RETRY_MAX_DELAY_MS,
   });
 
-  const executor = new ResilientProviderExecutor(circuitBreaker, concurrencyLimiter, retryPolicy, {
-    requestTimeoutMs: env.GATEWAY_REQUEST_TIMEOUT_MS,
-  });
+  const executor = new ResilientProviderExecutor(
+    circuitBreaker,
+    concurrencyLimiter,
+    retryPolicy,
+    {
+      requestTimeoutMs: env.GATEWAY_REQUEST_TIMEOUT_MS,
+    },
+    undefined,
+    telemetry,
+  );
 
   const gateway = options.gateway ?? new GatewayService(createDefaultModelResolver(env), executor);
 
@@ -114,9 +131,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     options.accountingRepository ??
     (dependencies.prisma ? new PrismaAccountingRepository(dependencies.prisma) : undefined);
 
+  const observabilityRepository =
+    options.observabilityRepository ??
+    (dependencies.prisma ? new PrismaObservabilityRepository(dependencies.prisma) : undefined);
+
   const tenantService = new TenantService(authRepository, env.DEFAULT_TENANT_RPM);
   const apiKeyService = new ApiKeyService(authRepository, env.DEFAULT_API_KEY_RPM);
-  const gatewayAuth = createGatewayAuthPreHandler(apiKeyService, rateLimiter);
+  const gatewayAuth = createGatewayAuthPreHandler(apiKeyService, rateLimiter, telemetry);
   const adminAuth = createAdminAuthPreHandler(env.ADMIN_SECRET);
 
   let pricingService: PricingService | undefined;
@@ -139,7 +160,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         ttlSeconds: env.BUDGET_RESERVATION_TTL_SECONDS,
       },
     );
-    usageAccounting = new UsageAccountingService(accountingRepository, budgetService);
+    usageAccounting = new UsageAccountingService(accountingRepository, budgetService, telemetry);
   }
 
   const app = Fastify({
@@ -159,6 +180,27 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   app.addHook('onSend', async (request, reply, payload) => {
     void reply.header('x-request-id', request.id);
     return payload;
+  });
+
+  app.addHook('onResponse', (request, reply, done) => {
+    const routeTemplate = request.routeOptions.url || 'unmatched';
+    const durationSec = Math.max(0, reply.elapsedTime / 1000);
+    telemetry.recordHttpRequest(request.method, routeTemplate, reply.statusCode, durationSec);
+    const traceCtx = telemetry.getActiveTraceContext();
+    if (traceCtx) {
+      request.log.debug(
+        {
+          requestId: request.id,
+          traceId: traceCtx.traceId,
+          spanId: traceCtx.spanId,
+          method: request.method,
+          route: routeTemplate,
+          statusCode: reply.statusCode,
+        },
+        'Request trace correlation',
+      );
+    }
+    done();
   });
 
   app.addHook('onClose', async () => {
@@ -226,6 +268,21 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     await app.register(adminPricingRoutes, { pricingService, adminAuth });
     await app.register(adminBudgetRoutes, { budgetService, adminAuth });
     await app.register(adminUsageRoutes, { usageAccounting, adminAuth });
+  }
+
+  if (observabilityRepository) {
+    const configuredProviders = [
+      'mock',
+      ...(env.OPENAI_API_KEY ? ['openai'] : []),
+      ...(env.ANTHROPIC_API_KEY ? ['anthropic'] : []),
+    ];
+    const observabilityService = new ObservabilityService(
+      observabilityRepository,
+      circuitBreaker,
+      concurrencyLimiter,
+      configuredProviders,
+    );
+    await app.register(adminObservabilityRoutes, { observabilityService, adminAuth });
   }
 
   await app.register(v1ChatRoutes, {

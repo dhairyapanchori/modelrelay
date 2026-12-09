@@ -29,6 +29,7 @@ redis-data/
 # Testing & Coverage
 coverage/
 .vitest/
+artifacts/
 
 # IDE & OS
 .vscode/

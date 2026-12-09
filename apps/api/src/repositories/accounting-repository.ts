@@ -52,6 +52,10 @@ export interface UsageRecordEntity {
   apiKeyId: string;
   providerId: string;
   modelId: string;
+  requestedModelAlias: string | null;
+  attemptCount: number;
+  fallbackUsed: boolean;
+  traceId: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
@@ -94,6 +98,10 @@ export interface SettleAndRecordUsageInput {
   apiKeyId: string;
   providerId: string;
   modelId: string;
+  requestedModelAlias?: string | null;
+  attemptCount?: number;
+  fallbackUsed?: boolean;
+  traceId?: string | null;
   reservationId: string | null;
   pricingId: string | null;
   pricingVersion: string | null;
@@ -112,6 +120,10 @@ export interface ReleaseAndRecordFailureInput {
   apiKeyId: string;
   providerId: string;
   modelId: string;
+  requestedModelAlias?: string | null;
+  attemptCount?: number;
+  fallbackUsed?: boolean;
+  traceId?: string | null;
   reservationId: string | null;
   pricingId: string | null;
   pricingVersion: string | null;
@@ -423,6 +435,10 @@ export class PrismaAccountingRepository implements AccountingRepository {
             apiKeyId: input.apiKeyId,
             providerId: input.providerId,
             modelId: input.modelId,
+            requestedModelAlias: input.requestedModelAlias ?? null,
+            attemptCount: input.attemptCount ?? 1,
+            fallbackUsed: input.fallbackUsed ?? false,
+            traceId: input.traceId ?? null,
             inputTokens: input.inputTokens,
             outputTokens: input.outputTokens,
             totalTokens: input.totalTokens,
@@ -494,6 +510,10 @@ export class PrismaAccountingRepository implements AccountingRepository {
             apiKeyId: input.apiKeyId,
             providerId: input.providerId,
             modelId: input.modelId,
+            requestedModelAlias: input.requestedModelAlias ?? null,
+            attemptCount: input.attemptCount ?? 1,
+            fallbackUsed: input.fallbackUsed ?? false,
+            traceId: input.traceId ?? null,
             inputTokens: null,
             outputTokens: null,
             totalTokens: null,

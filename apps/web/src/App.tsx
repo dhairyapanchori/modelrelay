@@ -1,76 +1,75 @@
-import type { LivenessResponse, ReadinessResponse } from '@modelrelay/contracts';
 import { useEffect, useState } from 'react';
+import type {
+  LivenessResponse,
+  ObservabilityRange,
+  ReadinessResponse,
+} from '@modelrelay/contracts';
+import { useAdminAuth } from './hooks/useAdminAuth.js';
+import { ApiKeysPage } from './pages/ApiKeysPage.js';
+import { LoginPage } from './pages/LoginPage.js';
+import { OverviewPage } from './pages/OverviewPage.js';
+import { ProvidersPage } from './pages/ProvidersPage.js';
+import { RequestsPage } from './pages/RequestsPage.js';
+import { TeamsPage } from './pages/TeamsPage.js';
+import { UsagePage } from './pages/UsagePage.js';
+import { fetchHealth, getDefaultApiBaseUrl } from './services/admin-api.js';
 
-interface NavItem {
-  label: string;
-  active?: boolean;
-  badge?: string;
+type DashboardTab = 'overview' | 'providers' | 'requests' | 'usage' | 'teams' | 'keys';
+
+const NAV_TABS: Array<{ id: DashboardTab; label: string }> = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'providers', label: 'Providers' },
+  { id: 'requests', label: 'Requests' },
+  { id: 'usage', label: 'Usage & Budgets' },
+  { id: 'teams', label: 'Teams' },
+  { id: 'keys', label: 'API Keys' },
+];
+
+export interface AppProps {
+  apiBaseUrl?: string;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { label: 'Overview', active: true },
-  { label: 'Providers', badge: 'Phase 2+' },
-  { label: 'Routing Policies', badge: 'Phase 3+' },
-  { label: 'API Keys', badge: 'Phase 2+' },
-  { label: 'Telemetry', badge: 'Phase 4+' },
-  { label: 'Settings', badge: 'Phase 2+' },
-];
+export function App({ apiBaseUrl: propApiBaseUrl }: AppProps) {
+  const apiBaseUrl = propApiBaseUrl ?? getDefaultApiBaseUrl();
+  const { adminSecret, isAuthenticating, authError, login, logout } = useAdminAuth(apiBaseUrl);
 
-const PLACEHOLDER_PROVIDERS = [
-  { name: 'OpenAI', adapter: 'openai', status: 'Not Configured', latency: '--' },
-  { name: 'Anthropic', adapter: 'anthropic', status: 'Not Configured', latency: '--' },
-  { name: 'Google Gemini', adapter: 'google', status: 'Not Configured', latency: '--' },
-];
-
-const PLACEHOLDER_METRICS = [
-  { label: 'Requests (24h)', value: '--', detail: 'Placeholder — gateway routing not active' },
-  { label: 'Success Rate', value: '--%', detail: 'Placeholder — telemetry pipeline pending' },
-  { label: 'Avg Gateway Overhead', value: '-- ms', detail: 'Placeholder — no live traffic' },
-  {
-    label: 'Estimated Spend (24h)',
-    value: '$0.00',
-    detail: 'Placeholder — billing engine pending',
-  },
-];
-
-export function App() {
-  const envApiUrl = import.meta.env.VITE_API_BASE_URL as string | undefined;
-  const apiBaseUrl = envApiUrl && envApiUrl.length > 0 ? envApiUrl : 'http://localhost:3001';
+  const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
+  const [range, setRange] = useState<ObservabilityRange>('24h');
   const [liveness, setLiveness] = useState<LivenessResponse | null>(null);
   const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-
-    async function fetchHealth() {
+    async function loadHealth() {
       try {
-        const [liveRes, readyRes] = await Promise.all([
-          fetch(`${apiBaseUrl}/health/live`),
-          fetch(`${apiBaseUrl}/health/ready`),
-        ]);
-
+        const res = await fetchHealth(apiBaseUrl);
         if (cancelled) return;
-
-        if (liveRes.ok) {
-          setLiveness((await liveRes.json()) as LivenessResponse);
-        }
-        if (readyRes.ok || readyRes.status === 503) {
-          setReadiness((await readyRes.json()) as ReadinessResponse);
-        }
+        setLiveness(res.liveness);
+        setReadiness(res.readiness);
         setHealthError(null);
       } catch {
         if (!cancelled) {
-          setHealthError('API unreachable from browser');
+          setHealthError('API unreachable');
         }
       }
     }
-
-    void fetchHealth();
+    void loadHealth();
     return () => {
       cancelled = true;
     };
   }, [apiBaseUrl]);
+
+  if (!adminSecret) {
+    return (
+      <LoginPage
+        apiBaseUrl={apiBaseUrl}
+        isAuthenticating={isAuthenticating}
+        authError={authError}
+        onLogin={login}
+      />
+    );
+  }
 
   return (
     <div className="shell">
@@ -79,176 +78,97 @@ export function App() {
           <div className="brand-mark">MR</div>
           <div>
             <div className="brand-name">ModelRelay</div>
-            <div className="brand-tag">LLM Gateway Control Plane</div>
+            <div className="brand-sub">Admin Console</div>
           </div>
         </div>
 
-        <nav className="nav">
-          {NAV_ITEMS.map((item) => (
+        <nav className="nav-list">
+          {NAV_TABS.map((tab) => (
             <button
-              key={item.label}
+              key={tab.id}
               type="button"
-              className={`nav-item ${item.active ? 'active' : ''}`}
-              aria-current={item.active ? 'page' : undefined}
+              className={`nav-btn ${activeTab === tab.id ? 'active' : ''}`}
+              aria-current={activeTab === tab.id ? 'page' : undefined}
+              onClick={() => {
+                setActiveTab(tab.id);
+              }}
             >
-              <span>{item.label}</span>
-              {item.badge ? <span className="nav-badge">{item.badge}</span> : null}
+              {tab.label}
             </button>
           ))}
         </nav>
 
         <div className="sidebar-footer">
-          <div>Phase 1: Foundation Shell</div>
-          <div className="mono">API: {apiBaseUrl}</div>
+          <div className="health-summary">
+            <div>
+              API: <span className="mono">{healthError ?? liveness?.status ?? 'checking'}</span>
+            </div>
+            <div>
+              DB/Redis:{' '}
+              <span className="mono">
+                {readiness
+                  ? `${readiness.checks.postgres.status}/${readiness.checks.redis.status}`
+                  : 'checking'}
+              </span>
+            </div>
+          </div>
+          <button type="button" className="btn btn-secondary btn-full" onClick={logout}>
+            Sign Out
+          </button>
         </div>
       </aside>
 
-      <div className="main">
+      <main className="main-content">
         <header className="topbar">
-          <div className="topbar-env">
-            <span>Workspace:</span>
-            <span className="mono">local-dev</span>
+          <div>
+            <h1 className="page-title">
+              {NAV_TABS.find((t) => t.id === activeTab)?.label ?? 'ModelRelay'}
+            </h1>
+            <span className="panel-subtitle mono">{apiBaseUrl}</span>
           </div>
-          <span className="pill pill-placeholder">PHASE 1 FOUNDATION</span>
+          <div className="topbar-status">
+            <span className={`status-pill ${readiness?.status === 'ready' ? 'ok' : 'warn'}`}>
+              {readiness?.status === 'ready' ? 'System Ready' : (healthError ?? 'Checking Health')}
+            </span>
+          </div>
         </header>
 
-        <main className="content">
-          <div className="page-header">
-            <div>
-              <h1 className="page-title">Overview</h1>
-              <p className="page-subtitle">
-                Platform health, provider adapter boundaries, and baseline telemetry placeholders.
-              </p>
-            </div>
-          </div>
-
-          <div className="notice-banner" role="note">
-            <strong>Phase 1 Notice:</strong> Service health probes reflect live API checks when
-            connected. Provider statuses and usage/cost metrics below are{' '}
-            <strong>static placeholders</strong> — provider integrations and billing are scoped for
-            subsequent phases.
-          </div>
-
-          <section aria-labelledby="service-health-heading">
-            <h2 id="service-health-heading" className="section-title">
-              Service Health (Live Probe)
-            </h2>
-            <div className="grid-3">
-              <div className="card">
-                <div className="card-header">
-                  <span className="card-label">API Gateway Process</span>
-                  <span className={`pill ${liveness?.status === 'ok' ? 'pill-ok' : 'pill-warn'}`}>
-                    {liveness?.status === 'ok' ? 'LIVE' : healthError ? 'UNREACHABLE' : 'CHECKING'}
-                  </span>
-                </div>
-                <div className="card-value mono">
-                  {liveness ? `${String(liveness.uptimeSeconds)}s` : '--'}
-                </div>
-                <div className="card-meta">
-                  {healthError ??
-                    (liveness ? `Service: ${liveness.service}` : 'Polling /health/live')}
-                </div>
-              </div>
-
-              <div className="card">
-                <div className="card-header">
-                  <span className="card-label">PostgreSQL (State Plane)</span>
-                  <span
-                    className={`pill ${
-                      readiness?.checks.postgres.status === 'up' ? 'pill-ok' : 'pill-warn'
-                    }`}
-                  >
-                    {readiness?.checks.postgres.status === 'up'
-                      ? 'UP'
-                      : readiness
-                        ? 'DOWN'
-                        : 'PENDING'}
-                  </span>
-                </div>
-                <div className="card-value mono">
-                  {readiness ? `${String(readiness.checks.postgres.latencyMs)} ms` : '--'}
-                </div>
-                <div className="card-meta">
-                  {readiness?.checks.postgres.error ?? 'Readiness check via /health/ready'}
-                </div>
-              </div>
-
-              <div className="card">
-                <div className="card-header">
-                  <span className="card-label">Redis (Cache &amp; Rate State)</span>
-                  <span
-                    className={`pill ${
-                      readiness?.checks.redis.status === 'up' ? 'pill-ok' : 'pill-warn'
-                    }`}
-                  >
-                    {readiness?.checks.redis.status === 'up'
-                      ? 'UP'
-                      : readiness
-                        ? 'DOWN'
-                        : 'PENDING'}
-                  </span>
-                </div>
-                <div className="card-value mono">
-                  {readiness ? `${String(readiness.checks.redis.latencyMs)} ms` : '--'}
-                </div>
-                <div className="card-meta">
-                  {readiness?.checks.redis.error ?? 'Readiness check via /health/ready'}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section aria-labelledby="usage-metrics-heading">
-            <h2 id="usage-metrics-heading" className="section-title">
-              Usage &amp; Cost Metrics (Placeholders)
-            </h2>
-            <div className="grid-4">
-              {PLACEHOLDER_METRICS.map((metric) => (
-                <div key={metric.label} className="card">
-                  <div className="card-header">
-                    <span className="card-label">{metric.label}</span>
-                    <span className="pill pill-placeholder">PLACEHOLDER</span>
-                  </div>
-                  <div className="card-value mono">{metric.value}</div>
-                  <div className="card-meta">{metric.detail}</div>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section aria-labelledby="provider-status-heading">
-            <h2 id="provider-status-heading" className="section-title">
-              Provider Status (Placeholders)
-            </h2>
-            <div className="table-card">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Provider</th>
-                    <th>Adapter Boundary</th>
-                    <th>Status</th>
-                    <th>P95 Latency</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {PLACEHOLDER_PROVIDERS.map((provider) => (
-                    <tr key={provider.adapter}>
-                      <td>{provider.name}</td>
-                      <td className="mono">{provider.adapter}</td>
-                      <td>
-                        <span className="pill pill-placeholder">
-                          PLACEHOLDER — {provider.status}
-                        </span>
-                      </td>
-                      <td className="mono">{provider.latency}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </main>
-      </div>
+        <div className="page-container">
+          {activeTab === 'overview' ? (
+            <OverviewPage
+              apiBaseUrl={apiBaseUrl}
+              adminSecret={adminSecret}
+              range={range}
+              onRangeChange={setRange}
+            />
+          ) : null}
+          {activeTab === 'providers' ? (
+            <ProvidersPage
+              apiBaseUrl={apiBaseUrl}
+              adminSecret={adminSecret}
+              range={range}
+              onRangeChange={setRange}
+            />
+          ) : null}
+          {activeTab === 'requests' ? (
+            <RequestsPage
+              apiBaseUrl={apiBaseUrl}
+              adminSecret={adminSecret}
+              range={range}
+              onRangeChange={setRange}
+            />
+          ) : null}
+          {activeTab === 'usage' ? (
+            <UsagePage apiBaseUrl={apiBaseUrl} adminSecret={adminSecret} />
+          ) : null}
+          {activeTab === 'teams' ? (
+            <TeamsPage apiBaseUrl={apiBaseUrl} adminSecret={adminSecret} />
+          ) : null}
+          {activeTab === 'keys' ? (
+            <ApiKeysPage apiBaseUrl={apiBaseUrl} adminSecret={adminSecret} />
+          ) : null}
+        </div>
+      </main>
     </div>
   );
 }

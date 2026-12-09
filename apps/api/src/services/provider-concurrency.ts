@@ -50,6 +50,18 @@ export class ProviderConcurrencyLimiter {
     return this.pools.get(providerId)?.queue.length ?? 0;
   }
 
+  public getStatusSnapshot(providerId: string): {
+    activeRequests: number;
+    queuedRequests: number;
+    configuredConcurrency: number;
+  } {
+    return {
+      activeRequests: this.getActiveCount(providerId),
+      queuedRequests: this.getQueuedCount(providerId),
+      configuredConcurrency: this.config.maxConcurrency,
+    };
+  }
+
   public registerActiveController(controller: AbortController): () => void {
     this.activeControllers.add(controller);
     return () => {

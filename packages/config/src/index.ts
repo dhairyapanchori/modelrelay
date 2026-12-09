@@ -10,6 +10,17 @@ const optionalNonEmptyString = z.preprocess((val) => {
   return val;
 }, z.string().trim().min(1).optional());
 
+const booleanFromEnv = (defaultVal: boolean) =>
+  z.preprocess((val) => {
+    if (typeof val === 'string') {
+      const normalized = val.trim().toLowerCase();
+      if (normalized === 'true' || normalized === '1') return true;
+      if (normalized === 'false' || normalized === '0') return false;
+      if (normalized === '') return defaultVal;
+    }
+    return val;
+  }, z.boolean().default(defaultVal));
+
 export const routeCandidateSchema = z.object({
   providerId: z.enum(['openai', 'anthropic', 'mock']),
   modelId: z.string().trim().min(1).max(128),
@@ -156,6 +167,21 @@ export const envSchema = z
     PROVIDER_SHUTDOWN_GRACE_MS: z.coerce.number().int().min(100).max(120000).default(10000),
 
     MODEL_ROUTE_POLICIES_JSON: routePoliciesJsonSchema.default([]),
+
+    // Phase 7: OpenTelemetry & Prometheus Observability
+    OTEL_SERVICE_NAME: z.string().trim().min(1).default('modelrelay-api'),
+    OTEL_TRACES_ENABLED: booleanFromEnv(true),
+    OTEL_EXPORTER_OTLP_ENDPOINT: z.preprocess((val) => {
+      if (typeof val === 'string' && val.trim() === '') {
+        return undefined;
+      }
+      return val;
+    }, z.string().url().optional()),
+    OTEL_TRACE_SAMPLING_RATIO: z.coerce.number().min(0).max(1).default(1.0),
+    OTEL_RESOURCE_ATTRIBUTES: optionalNonEmptyString,
+    OTEL_METRICS_ENABLED: booleanFromEnv(true),
+    OTEL_METRICS_HOST: z.string().trim().min(1).default('127.0.0.1'),
+    OTEL_METRICS_PORT: z.coerce.number().int().min(1).max(65535).default(9464),
   })
   .superRefine((data, ctx) => {
     if (data.RETRY_MAX_DELAY_MS < data.RETRY_BASE_DELAY_MS) {

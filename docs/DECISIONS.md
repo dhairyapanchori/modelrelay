@@ -95,3 +95,9 @@
 - **Decision:** Enforce per-provider concurrency caps and bounded FIFO queues per API process, and propagate a single absolute request deadline via `AbortSignal` into SDK calls and retry sleeps.
 - **Rationale:** Prevents unbounded memory/queue growth under traffic spikes and avoids `Promise.race` leaks that leave upstream SDK HTTP requests running after timeout or shutdown.
 - **Rejected Alternative:** Unbounded queuing or `Promise.race` timeouts without `AbortSignal`.
+
+## 8. Low-Cardinality Prometheus Metrics & In-Memory Admin Secret (Phase 7)
+
+- **Decision:** Exclude `tenantId`, `apiKeyId`, and `requestId` from Prometheus metric labels; keep PostgreSQL `Decimal` ledger as the billing source of truth; bind `/metrics` to `127.0.0.1` by default; hold `ADMIN_SECRET` strictly in in-memory React state in `apps/web`.
+- **Rationale:** Prevents Prometheus cardinality explosion and avoids exposing administrative secrets in `localStorage`, `sessionStorage`, URLs, or `VITE_*` client bundles.
+- **Rejected Alternative:** High-cardinality per-tenant Prometheus labels or persisting `ADMIN_SECRET` in browser storage.

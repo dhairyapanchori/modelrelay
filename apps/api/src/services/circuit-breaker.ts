@@ -36,6 +36,11 @@ export interface CircuitBreakerStore {
     nowMs: number,
     wasHalfOpenProbe: boolean,
   ): Promise<CircuitState>;
+  peekState(
+    providerId: string,
+    config: CircuitBreakerConfig,
+    nowMs: number,
+  ): Promise<CircuitState | 'UNKNOWN'>;
 }
 
 const SAFE_PROVIDER_ID_PATTERN = /^[a-z0-9-]+$/;
@@ -200,6 +205,39 @@ export class RedisCircuitBreakerStore implements CircuitBreakerStore {
       throw new ResilienceStateUnavailableError();
     }
   }
+
+  public async peekState(
+    providerId: string,
+    config: CircuitBreakerConfig,
+    nowMs: number,
+  ): Promise<CircuitState | 'UNKNOWN'> {
+    try {
+      const key = buildCircuitKey(providerId);
+      const client = this.redis as unknown as {
+        hget?: (k: string, f: string) => Promise<string | null>;
+      };
+      if (typeof client.hget !== 'function') {
+        return 'UNKNOWN';
+      }
+      const state = await client.hget(key, 'state');
+      if (!state) {
+        return 'CLOSED';
+      }
+      if (state === 'OPEN') {
+        const openedAtRaw = await client.hget(key, 'openedAtMs');
+        const openedAt = Number(openedAtRaw ?? '0');
+        if (nowMs - openedAt >= config.openMs) {
+          return 'HALF_OPEN';
+        }
+      }
+      if (state === 'CLOSED' || state === 'OPEN' || state === 'HALF_OPEN') {
+        return state;
+      }
+      return 'UNKNOWN';
+    } catch {
+      return 'UNKNOWN';
+    }
+  }
 }
 
 interface InMemoryCircuitRecord {
@@ -304,6 +342,21 @@ export class InMemoryCircuitBreakerStore implements CircuitBreakerStore {
 
     return Promise.resolve('CLOSED');
   }
+
+  public peekState(
+    providerId: string,
+    config: CircuitBreakerConfig,
+    nowMs: number,
+  ): Promise<CircuitState | 'UNKNOWN'> {
+    const record = this.states.get(providerId);
+    if (!record) {
+      return Promise.resolve('CLOSED');
+    }
+    if (record.state === 'OPEN' && nowMs - record.openedAtMs >= config.openMs) {
+      return Promise.resolve('HALF_OPEN');
+    }
+    return Promise.resolve(record.state);
+  }
 }
 
 /**
@@ -352,5 +405,13 @@ export class CircuitBreakerManager {
       return null;
     }
     return this.store.recordFailure(providerId, this.config, this.now(), wasHalfOpenProbe);
+  }
+
+  public async getStateSnapshot(providerId: string): Promise<CircuitState | 'UNKNOWN'> {
+    try {
+      return await this.store.peekState(providerId, this.config, this.now());
+    } catch {
+      return 'UNKNOWN';
+    }
   }
 }

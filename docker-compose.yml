@@ -52,8 +52,15 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-modelrelay}:${POSTGRES_PASSWORD:-modelrelay}@postgres:5432/${POSTGRES_DB:-modelrelay}?schema=public
       REDIS_URL: redis://redis:6379
       ADMIN_SECRET: ${ADMIN_SECRET:-docker-local-dev-admin-secret-change-in-prod}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-modelrelay-api}
+      OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-true}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_METRICS_ENABLED: ${OTEL_METRICS_ENABLED:-true}
+      OTEL_METRICS_HOST: 0.0.0.0
+      OTEL_METRICS_PORT: ${OTEL_METRICS_PORT:-9464}
     ports:
       - '${API_PORT:-3001}:3001'
+      - '127.0.0.1:${OTEL_METRICS_PORT:-9464}:9464'
     depends_on:
       postgres:
         condition: service_healthy
@@ -94,6 +101,32 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: modelrelay-prometheus
+    profiles: ['observability']
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - '127.0.0.1:9090:9090'
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - modelrelay-net
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.67.0
+    container_name: modelrelay-jaeger
+    profiles: ['observability']
+    environment:
+      COLLECTOR_OTLP_ENABLED: 'true'
+    ports:
+      - '127.0.0.1:16686:16686'
+      - '127.0.0.1:4318:4318'
+    networks:
+      - modelrelay-net
 
 volumes:
   postgres_data:

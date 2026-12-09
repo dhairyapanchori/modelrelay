@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import { InvalidApiKeyError, RateLimitExceededError, UnauthorizedError } from '@modelrelay/core';
+import type { TelemetryService } from '../observability/telemetry.js';
 import type { ApiKeyService, AuthenticatedKeyContext } from '../services/api-keys.js';
 import type { RateLimiter } from '../services/rate-limiter.js';
 
@@ -45,6 +46,7 @@ export function extractApiKeyFromRequest(request: FastifyRequest): string {
 export function createGatewayAuthPreHandler(
   apiKeyService: ApiKeyService,
   rateLimiter: RateLimiter,
+  telemetry?: TelemetryService,
 ): preHandlerAsyncHookHandler {
   return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const token = extractApiKeyFromRequest(request);
@@ -63,6 +65,7 @@ export function createGatewayAuthPreHandler(
     }
 
     if (!decision.allowed) {
+      telemetry?.recordRateLimitDenial(decision.exceededDimension === 'tenant' ? 'tenant' : 'key');
       throw new RateLimitExceededError(
         `Rate limit exceeded for ${decision.exceededDimension === 'tenant' ? 'tenant' : 'API key'}`,
         decision.headers,

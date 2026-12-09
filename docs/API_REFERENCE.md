@@ -109,3 +109,12 @@ Configure ordered fallback policies via `MODEL_ROUTE_POLICIES_JSON` (max 3 candi
 - Retries (`RETRY_MAX_ATTEMPTS_PER_PROVIDER=2`, `RETRY_BASE_DELAY_MS=250`, `RETRY_MAX_DELAY_MS=3000`) and fallback apply only to retryable upstream failures (`429` with `Retry-After` support, `5xx`, network, timeout).
 - Under active team budgets, the maximum estimated cost across all eligible route candidates is reserved once before execution, and settlement uses the **actual** selected provider's pricing.
 - If a timeout occurs after a provider accepted a request, upstream charges may still occur; unknown usage is never fabricated as `$0`.
+
+## Admin Observability Endpoints (Phase 7)
+
+All observability endpoints require `x-admin-secret`.
+
+- `GET /v1/admin/observability/overview?range=24h|7d|30d` — Returns gateway totals (requests, success/error/fallback rates, p50/p95/avg latency, reported vs estimated tokens, known USD spend, unknown-cost count, provider breakdown, team breakdown).
+- `GET /v1/admin/observability/timeseries?range=24h|7d|30d` — Returns UTC hourly (`24h`) or daily (`7d`/`30d`) timeseries buckets.
+- `GET /v1/admin/observability/providers?range=24h|7d|30d` — Returns live circuit breaker state (`CLOSED`, `OPEN`, `HALF_OPEN`, or `UNKNOWN` if Redis is unreachable), active/queued concurrency, and aggregated request/error/retry/fallback metrics.
+- `GET /v1/admin/observability/requests?range=&tenantId=&provider=&model=&status=&fallbackUsed=&page=1&pageSize=20` — Returns paginated metadata-only request ledger records (never prompts or API keys).

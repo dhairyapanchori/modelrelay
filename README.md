@@ -87,3 +87,13 @@ docker compose up --build
 - [API Reference](docs/API_REFERENCE.md)
 - [Technical Decisions](docs/DECISIONS.md)
 - [Threat Model](docs/THREAT_MODEL.md)
+- [Observability, Evaluation & Admin Dashboard](docs/OBSERVABILITY.md)
+
+## Observability, Evaluation & Admin Dashboard (Phase 7)
+
+- **OpenTelemetry & Prometheus:** `apps/api` initializes OpenTelemetry tracing and Prometheus metrics (`127.0.0.1:9464/metrics` by default) before Fastify/Prisma/Redis startup.
+- **Admin Dashboard (`apps/web`):** Authenticated with in-memory `ADMIN_SECRET` via `/v1/admin/observability/*` and existing admin APIs (Overview, Providers & Circuit Breakers, Request Ledger, Usage & Budgets, Teams, API Keys).
+- **Evaluation & Benchmark:**
+  - `pnpm eval` runs 40 deterministic scenarios and writes reports to `artifacts/evaluation/`.
+  - `pnpm benchmark:mock` runs a synthetic in-process `MockProvider` load benchmark.
+- **Optional Observability Profile:** `docker compose --profile observability up -d --build` starts Prometheus and Jaeger alongside the core stack.

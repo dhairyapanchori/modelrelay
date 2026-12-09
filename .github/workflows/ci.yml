@@ -41,3 +41,6 @@ jobs:
 
       - name: Run unit tests
         run: pnpm test
+
+      - name: Run deterministic evaluation suite
+        run: pnpm eval
