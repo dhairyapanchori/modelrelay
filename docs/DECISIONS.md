@@ -1,0 +1,37 @@
+# ModelRelay — Architecture & Technology Decisions
+
+## 1. Monorepo with `pnpm` Workspaces
+
+- **Decision:** Use `pnpm` workspaces (`apps/*`, `packages/*`) without a heavy task-runner framework in Phase 1.
+- **Rationale:** Fast, deterministic installs with strict dependency isolation (`workspace:*`) and a reproducible `pnpm-lock.yaml`.
+- **Rejected Alternative:** `npm` workspaces (slower, looser phantom-dependency hoisting) or Turborepo/Nx in Phase 1 (unnecessary complexity for 6 workspace packages).
+
+## 2. Fastify over Express
+
+- **Decision:** Use Fastify 5 with TypeScript strict mode.
+- **Rationale:** Built-in Pino structured logging with redaction support, schema-friendly plugin encapsulation, low overhead, and first-class `app.inject()` for fast in-process HTTP testing.
+- **Rejected Alternative:** Express (requires extra middleware for structured logging, async error handling, and testing ergonomics).
+
+## 3. Zod + `@modelrelay/config` for Environment Parsing
+
+- **Decision:** Centralize environment validation in `@modelrelay/config` using Zod, with explicit production guards.
+- **Rationale:** Fails fast on misconfiguration, provides single-source TypeScript types, and prevents accidental deployment with placeholder `ADMIN_SECRET` values.
+- **Rejected Alternative:** Ad-hoc `process.env` reads across files.
+
+## 4. Prisma (v6) + PostgreSQL and `ioredis` + Redis
+
+- **Decision:** Use Prisma ORM for PostgreSQL and `ioredis` for Redis.
+- **Rationale:** Type-safe schema and migrations in Prisma paired with low-level, predictable Redis commands for future rate limiting and circuit breakers.
+- **Rejected Alternative:** Using PostgreSQL alone for rate limiting (too slow under high-concurrency gateway traffic).
+
+## 5. React + Vite + Plain CSS Variables for Dashboard Shell
+
+- **Decision:** Minimal React 19 + TypeScript + Vite app with clean CSS custom properties.
+- **Rationale:** Zero runtime CSS-in-JS overhead, fast builds, and easy evolution in later phases when charts/tables are added.
+- **Rejected Alternative:** Heavy UI component suites or SSR frameworks (e.g., Next.js) that add unnecessary operational surface for an internal control plane.
+
+## 6. Vitest Across All Packages
+
+- **Decision:** Standardize on Vitest for unit and API integration tests.
+- **Rationale:** Native ESM and TypeScript support, fast execution, and unified test runner across backend, shared packages, and frontend.
+- **Rejected Alternative:** Jest (requires extra ESM/TS transform configuration).
